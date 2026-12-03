@@ -1,9 +1,14 @@
 # Sandbox
 
 `Dockerfile` builds a static musl `sorosentinel-scan` on an empty base. `run.sh`
-runs one scan with no network, a read-only root FS, all capabilities dropped,
-no-new-privileges, the syscall allowlist in `seccomp.json`, a non-root user,
-memory/CPU/PID limits and a timeout.
+runs one scan with:
+- no network;
+- a read-only root filesystem;
+- all capabilities dropped, and `no-new-privileges`;
+- the syscall allowlist in `seccomp.json`;
+- a non-root user;
+- memory, CPU and PID limits;
+- a timeout.
 
 ## seccomp.json
 
@@ -21,9 +26,10 @@ Default action: fail the call with `EPERM`. Allowed, in two groups:
 Only native x86_64 and aarch64 are allowed (`archMap` with no
 sub-architectures), so 32-bit syscall entry points are refused.
 
-The profile allows nothing the traces did not show. A blocked call returns an
-error, so an incomplete list makes the scan fail loud (`unreadable_input`, an
-error exit, or a container start failure), never return a clean report.
+The profile allows nothing the traces didn't show. A blocked call returns an
+error, so if the list is incomplete the scan fails visibly (`unreadable_input`,
+an error exit, or a container that won't start) instead of returning a clean
+report.
 
 ### How the list was derived
 
