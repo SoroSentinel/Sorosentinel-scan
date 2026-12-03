@@ -1,0 +1,112 @@
+# Composite GitHub Action: download a verified scan release, run it on every
+# matching Soroban WASM module, and publish one SARIF 2.1.0 log.
+#
+# Approved by the project owner on 2026-12-03 as item #7 of BUILD_PLAN_3-10;
+# that written approval is what ADR 0003 (Repo Guard parked) requires. This
+# action is not Repo Guard: it analyses WASM build output, not pull-request
+# source changes, and describes capabilities, never intent.
+#
+# Permissions are the workflow's to grant; this file grants none. The minimum
+# is `contents: read` plus `security-events: write` for code scanning. Without
+# security-events (pull requests from forks) the log is uploaded as a workflow
+# artifact instead, and a notice says so.
+#
+# Every `uses:` is pinned to a full commit SHA with the tag in a comment.
+# SHAs resolved 2026-12-03 with `gh api repos/<owner>/<repo>/commits/<tag>`.
+#
+# TODO(verify): that `github.token` can read a release's attestation for a
+# private repository. `gh attestation verify` was checked against the public
+# v0.1.0 release with a user token; the action is documented for public
+# repositories, and a private mirror may need `attestations: read`.
+name: sorosentinel-scan
+description: Static indicators for Soroban WASM modules, uploaded as SARIF. Indicators, not a determination.
+author: SoroSentinel
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  version:
+    description: Release tag of sorosentinel-scan to download and verify; a tag, never "latest".
+    required: false
+    default: v0.1.0
+  paths:
+    description: Newline- or comma-separated globs, relative to the workspace, of WASM modules to scan.
+    required: false
+    default: target/wasm32*/release/*.wasm
+  sarif-file:
+    description: Workspace-relative path for the merged SARIF 2.1.0 log.
+    required: false
+    default: sorosentinel-scan.sarif
+  target:
+    description: Release target triple; empty detects the runner (Linux x86_64, macOS arm64).
+    required: false
+    default: ''
+  known-bad-hashes:
+    description: Optional workspace-relative file of known-bad SHA-256 hashes, one per line. Read locally, never fetched.
+    required: false
+    default: ''
+  scan-repository:
+    description: Repository that publishes the verified release. Only change it to test a fork's release.
+    required: false
+    default: SoroSentinel/Sorosentinel-scan
+  upload-sarif:
+    description: Upload the log to code scanning, falling back to a workflow artifact when the token cannot write security-events.
+    required: false
+    default: 'true'
+
+outputs:
+  sarif-file:
+    description: Absolute path of the merged SARIF 2.1.0 log.
+    value: ${{ steps.scan.outputs['sarif-file'] }}
+  files-scanned:
+    description: Number of WASM modules matched by `paths`.
+    value: ${{ steps.scan.outputs['files-scanned'] }}
+  unanalyzable:
+    description: Number of matched modules reported as unanalyzable (over the byte cap, or Scan rejected them).
+    value: ${{ steps.scan.outputs['unanalyzable'] }}
+
+runs:
+  using: composite
+  steps:
+    - name: Scan WASM modules
+      id: scan
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_SARIF_FILE: ${{ inputs['sarif-file'] }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_KNOWN_BAD_HASHES: ${{ inputs['known-bad-hashes'] }}
+        INPUT_SCAN_REPOSITORY: ${{ inputs['scan-repository'] }}
+        # Needed only for `gh attestation verify`, before any scanning.
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${{ github.action_path }}/run.sh"
+
+    - name: Upload SARIF to code scanning
+      id: upload
+      if: ${{ inputs['upload-sarif'] == 'true' && steps.scan.outcome == 'success' }}
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs['sarif-file'] }}
+        category: sorosentinel-scan
+
+    - name: Upload SARIF as a workflow artifact
+      id: artifact
+      # TODO(verify): that upload-sarif fails, rather than quietly succeeding,
+      # when `security-events` is absent on a pull request from a fork; the
+      # fallback below keys on that outcome.
+      if: ${{ inputs['upload-sarif'] == 'true' && steps.scan.outcome == 'success' && steps.upload.outcome == 'failure' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: sorosentinel-scan-sarif
+        path: ${{ steps.scan.outputs['sarif-file'] }}
+        if-no-files-found: error
+        retention-days: 5
+
+    - name: Explain the artifact fallback
+      if: ${{ steps.artifact.outcome == 'success' }}
+      shell: bash
+      run: |
+        echo "::notice::SARIF was uploaded as the workflow artifact \"sorosentinel-scan-sarif\" instead of to code scanning, because this workflow token cannot write security-events (pull requests from forks). Download it from the run's summary page."
