@@ -43,7 +43,7 @@ Data flows Scan → Intel → signed snapshot/API → Guard. The repos only talk
 
 ## Status
 
-Minimal library complete. In place: the parser with resource caps, seven indicators, deterministic `ScanReport` JSON validated against Intel's pinned schema, the CLI with SARIF 2.1.0 output (see [Output formats](#output-formats)), a sandbox image (no network, read-only, no capabilities, syscall allowlist, resource limits, timeout) and fuzz targets for every parser path. Two of the seven read a module's own claims rather than measuring it. `S-OLD-SDK` reports the protocol version a module writes in its `contractenvmetav0` section. `S-SEP41-DEVIATION` fires once a module declares three or more of the ten SEP-41 function names — enough to read as a token claim — and the signatures it declares then differ from the interface. The absence of that indicator is not conformance: a module that declares nothing token-like is never compared, and behaviour, events and the meaning of the declared types are examined by neither, so `NC-SEP41-CONFORMANCE` stays in `not_checked` even when it fires. Not built: what AGENTS.md §4 puts outside v1, including the Phase 2 items ADR 0007 has approved as scope (the CI action, fuzzy similarity) — approval of scope is not approval of design, and that work still starts at the Phase 1 exit.
+Minimal library complete. In place: the parser with resource caps, seven indicators, deterministic `ScanReport` JSON validated against Intel's pinned schema, the CLI with SARIF 2.1.0 output (see [Output formats](#output-formats)), a sandbox image (no network, read-only, no capabilities, syscall allowlist, resource limits, timeout) and fuzz targets for every parser path. Two of the seven read a module's own claims rather than measuring it. `S-OLD-SDK` reports the protocol version a module writes in its `contractenvmetav0` section. `S-SEP41-DEVIATION` fires once a module declares three or more of the ten SEP-41 function names — enough to read as a token claim — and the signatures it declares then differ from the interface. The absence of that indicator is not conformance: a module that declares nothing token-like is never compared, and behaviour, events and the meaning of the declared types are examined by neither, so `NC-SEP41-CONFORMANCE` stays in `not_checked` even when it fires. Not built: what AGENTS.md §4 puts outside v1, including the Phase 2 items ADR 0007 has approved as scope (fuzzy similarity, dynamic analysis) — approval of scope is not approval of design, and that work still starts at the Phase 1 exit. The [GitHub Action](#github-action) is the one exception: it was built under written approval dated 2026-12-03, and it is the S-7 CI action rather than Repo Guard (ADR 0003 stays parked).
 
 ## Quick start
 
@@ -62,6 +62,7 @@ cargo run -p scan-cli -- path/to/contract.wasm
 | `make verify` | rustfmt check, clippy `-D warnings`, tests, contract test |
 | `make test` | `cargo test` |
 | `make test-contract` | Check pinned schema checksums, validate `ScanReport` output against Intel's pinned schema |
+| `make action-test` | Test the composite action against a fake scanner and a local release mirror (no network) |
 | `make pin-schemas` | Re-pin Intel's schemas at `INTEL_SCHEMAS_TAG` (needs network) |
 | `make sandbox` | Build the sandbox image |
 | `make fuzz` | Run each fuzz target for `FUZZ_SECONDS` (default 60) |
@@ -85,6 +86,55 @@ which this repo does not have yet, so `message.text` is the code plus its
 `{"error": "<code>"}` on stderr and no stdout.
 
 `--known-bad-hashes <file>` works with either format.
+
+### GitHub Action
+
+`action/` is a composite action for repositories that build Soroban contracts.
+It downloads the release named by `version`, checks the archive against the
+release's `SHA256SUMS` and its Sigstore build provenance attestation, scans
+every module the `paths` globs match, and writes one SARIF 2.1.0 log. The scan
+step opens no network connection; only the download and attestation steps do.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write   # omit and the log is kept as a workflow artifact
+steps:
+  - uses: actions/checkout@<full commit SHA>
+  - uses: SoroSentinel/Sorosentinel-scan/action@<full commit SHA>
+    with:
+      paths: target/wasm32*/release/*.wasm
+```
+
+| Input | Default | What it does |
+|---|---|---|
+| `version` | `v0.1.0` | Release tag to download and verify. A tag, never `latest`. |
+| `paths` | `target/wasm32*/release/*.wasm` | Newline- or comma-separated globs relative to the workspace. `**` matches across directories; `..`, absolute paths and symlinks leaving the workspace are refused. |
+| `sarif-file` | `sorosentinel-scan.sarif` | Workspace-relative path of the merged log. |
+| `target` | detected | Release triple: `x86_64-unknown-linux-gnu` on Linux x86_64, `aarch64-apple-darwin` on macOS arm64. |
+| `known-bad-hashes` | none | Local file of known-bad SHA-256 hashes, one per line. Never fetched. |
+| `scan-repository` | `SoroSentinel/Sorosentinel-scan` | Repository publishing the verified release; change only to test a fork's release. |
+| `upload-sarif` | `true` | Upload to code scanning, with an artifact fallback. |
+
+Outputs: `sarif-file`, `files-scanned`, `unanalyzable`.
+
+States are explicit. No module matched: the step fails with the pattern and a
+build hint, never silently passes. Archive or attestation mismatch: the step
+fails before anything is scanned. A module over the 1 MiB cap, or one Scan
+rejects, becomes an `SCAN-UNANALYZABLE` SARIF result instead of disappearing.
+When the workflow token cannot write `security-events` (pull requests from
+forks), the log is uploaded as the `sorosentinel-scan-sarif` artifact and a
+notice says so.
+
+The log keeps the CLI's rule: every result is `level: none`, `kind:
+informational` for an informational indicator and `kind: review` otherwise,
+and a message is the code plus its `key=value` facts, never a sentence. Rules
+carry only an id, because approved rule text needs an Intel template and a pin.
+`SCAN-UNANALYZABLE` is the action's one addition, and `make action-test`
+covers the states above against a fake scanner.
+
+The action was built under written approval dated 2026-12-03 (BUILD_PLAN_3-10,
+item #7); it is the S-7 CI action, not Repo Guard, which ADR 0003 keeps parked.
 
 ### Fuzz seeds
 
@@ -115,6 +165,7 @@ else, which is why the directory stays gitignored and nothing is committed.
 |---|---|
 | `crates/scan-core/` | Parser, limits, indicators, `ScanReport` |
 | `crates/scan-cli/` | `sorosentinel-scan` binary |
+| `action/` | Composite GitHub Action: verified download, `SCAN-UNANALYZABLE`/SARIF mapping, tests |
 | `sandbox/` | Container image, `run.sh` and the seccomp profile (see `sandbox/README.md`) |
 | `intel-schemas/` | Intel's `ScanReport` schema pinned at a tag (generated by `scripts/pin-intel-schemas.sh`; do not edit) |
 | `fuzz/` | cargo-fuzz targets and seeds |

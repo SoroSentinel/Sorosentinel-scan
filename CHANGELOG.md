@@ -6,6 +6,17 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 
 - Code of conduct and changelog.
 - README and CONTRIBUTING: removed dead community links.
+- `feat(scan)`: composite GitHub Action in `action/`. It downloads the named
+  release archive, checks it against the release `SHA256SUMS` and the Sigstore
+  build provenance attestation, scans every module matched by `paths`, and
+  writes one merged SARIF 2.1.0 log; a missing match, a bad checksum or a bad
+  attestation fails, a module over the 1 MiB cap or one Scan rejects becomes a
+  `SCAN-UNANALYZABLE` SARIF result, and without `security-events` the log goes
+  to a workflow artifact with a notice. Built under written approval dated
+  2026-12-03 (BUILD_PLAN_3-10 item #7); it is the S-7 CI action, not Repo
+  Guard, which ADR 0003 (owned by `sorosentinel-intel`) keeps parked. Every
+  action it calls is pinned by commit SHA, and `make action-test` is part of
+  `make verify`.
 
 ## [0.1.0] - 2026-11-01
 
