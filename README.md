@@ -9,15 +9,33 @@
 ![Stellar](https://img.shields.io/badge/Stellar-Soroban-black)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Scan is a Rust library and CLI that inspects deployed Soroban contract bytecode without running it. It validates the WASM under strict size and count limits, reports capability indicators (the contract can replace its own code, deploy other contracts, call other contracts, ships no interface spec, or claims an interface version older than anything currently deployed) and matches against a known-bad hash list. Intel runs it as a one-shot job in a locked-down container. Output is indicators plus what was not checked, never a verdict.
+Scan is a Rust library and CLI that inspects deployed Soroban contract bytecode without running it. It validates the WASM under strict size and count limits and checks it against a list of known-bad hashes. It also reports capability indicators:
+- the contract can replace its own code;
+- it can deploy other contracts;
+- it calls other contracts;
+- it ships no interface spec;
+- it claims an interface version older than anything currently deployed.
 
-Part of **SoroSentinel**, security tooling for the Stellar ecosystem. It advises; it never controls the network and never touches private keys.
+The output is those indicators plus a list of what was not checked. It never gives a verdict.
+
+Scan runs in three places:
+- Intel runs it as a one-shot job in a locked-down container.
+- Guard's `sorosentinel contract C…` fetches a deployed contract's code and runs it.
+- The [GitHub Action](#github-action) runs it on every pull request that builds a contract.
+
+It is part of **SoroSentinel**, security tooling for the Stellar ecosystem. SoroSentinel advises. It never controls the network and never touches private keys.
 
 ## Watch it work
 
 [![A 23-second film: the word "execute" struck through, then a ScanReport assembling field by field, then the six codes it always reports](media/sorosentinel-scan.jpg)](media/sorosentinel-scan.mp4)
 
-No contract, module hash or endpoint appears in it — the `wasm_sha256` field is named, never filled, and the three indicators on screen are capability names with their plain-language glosses, not findings about anything deployed. The caps are this repo's own (`crates/scan-core/src/limits.rs`), and only four of them are measured: the `MAX_SPEC_*` caps were set after sampling 61 distinct contract modules across 6000 testnet ledgers, the env-meta shape and the `S-OLD-SDK` floor come from the separate 73-module sample reported under [Fuzz seeds](#fuzz-seeds), and the rest are chosen safety limits, not a ceiling copied from the network. `MAX_MODULE_BYTES` carries a `TODO(verify)` against the network's maximum contract size. Over cap a section is not retained at all rather than truncated. Two of the seven indicators read a module's own claims rather than measuring it, and every SARIF result is `level: none`, because no Scan output is a determination.
+No contract, module hash or endpoint appears in it. The `wasm_sha256` field is named but never filled, and the three indicators on screen are capability names with short explanations, not findings about anything deployed.
+
+The caps are this repo's own (`crates/scan-core/src/limits.rs`), and only four of them come from measurement:
+- The `MAX_SPEC_*` caps were set after sampling 61 distinct contract modules across 6,000 testnet ledgers.
+- The env-meta shape and the `S-OLD-SDK` floor come from a separate 73-module sample, described under [Fuzz seeds](#fuzz-seeds).
+
+The other caps are limits chosen for safety, not copied from the network. `MAX_MODULE_BYTES` carries a `TODO(verify)` against the network's maximum contract size. A section over its cap is dropped entirely, never truncated. Two of the seven indicators read a module's own claims instead of measuring it. Every SARIF result is `level: none`, because no Scan output is a determination.
 
 Music: ["Business Moves Vol. 12"](https://www.ende.app) by Sascha Ende, used under CC BY 4.0.
 
@@ -29,25 +47,40 @@ Music: ["Business Moves Vol. 12"](https://www.ende.app) by Sascha Ende, used und
 
 ## Community
 
-Questions and coordination: [Issues](https://github.com/SoroSentinel/Sorosentinel-scan/issues). Live documentation: [Documentation site](https://sorosentinel.github.io/Sorosentinel-intel/).
+Ask questions and coordinate in [Issues](https://github.com/SoroSentinel/Sorosentinel-scan/issues). The documentation is on the [documentation site](https://sorosentinel.github.io/Sorosentinel-intel/).
 
 ## How the pieces fit
 
 | Repo | Language | Role |
 |---|---|---|
-| [Sorosentinel-intel](https://github.com/SoroSentinel/Sorosentinel-intel) | Go | Evidence, detectors, signals, API, signed snapshot, shared schemas |
-| [Sorosentinel-guard](https://github.com/SoroSentinel/Sorosentinel-guard) | TypeScript | Pre-signing transaction analysis SDK for wallets |
-| [Sorosentinel-scan](https://github.com/SoroSentinel/Sorosentinel-scan) | Rust | Static triage of deployed Soroban WASM |
+| [Sorosentinel-intel](https://github.com/SoroSentinel/Sorosentinel-intel) | Go | Evidence, detectors, signals, API, signed snapshot, allowance index, `toml-lint`, shared schemas |
+| [Sorosentinel-guard](https://github.com/SoroSentinel/Sorosentinel-guard) | TypeScript | Pre-signing transaction analysis: SDK, `sorosentinel` CLI, MCP server, browser extension, [web playground](https://sorosentinel.github.io/Sorosentinel-guard/) |
+| [Sorosentinel-scan](https://github.com/SoroSentinel/Sorosentinel-scan) | Rust | This repo: static triage of deployed Soroban WASM, plus a GitHub Action with SARIF output |
 
-Data flows Scan → Intel → signed snapshot/API → Guard. The repos only talk through versioned schemas owned by Intel.
+Data flows from Scan to Intel, then through the signed snapshot or API to Guard. The repos only talk through versioned schemas, and Intel owns those schemas.
 
 ## Status
 
-Minimal library complete. In place: the parser with resource caps, seven indicators, deterministic `ScanReport` JSON validated against Intel's pinned schema, the CLI with SARIF 2.1.0 output (see [Output formats](#output-formats)), a sandbox image (no network, read-only, no capabilities, syscall allowlist, resource limits, timeout) and fuzz targets for every parser path. Two of the seven read a module's own claims rather than measuring it. `S-OLD-SDK` reports the protocol version a module writes in its `contractenvmetav0` section. `S-SEP41-DEVIATION` fires once a module declares three or more of the ten SEP-41 function names — enough to read as a token claim — and the signatures it declares then differ from the interface. The absence of that indicator is not conformance: a module that declares nothing token-like is never compared, and behaviour, events and the meaning of the declared types are examined by neither, so `NC-SEP41-CONFORMANCE` stays in `not_checked` even when it fires. Not built: what AGENTS.md §4 puts outside v1, including the Phase 2 items ADR 0007 has approved as scope (the CI action, fuzzy similarity) — approval of scope is not approval of design, and that work still starts at the Phase 1 exit.
+The minimal library is complete. It has:
+- the parser, with resource caps;
+- seven indicators;
+- deterministic `ScanReport` JSON, validated against Intel's pinned schema;
+- the CLI, with SARIF 2.1.0 output (see [Output formats](#output-formats));
+- the [GitHub Action](#github-action);
+- a sandbox image with no network, a read-only filesystem, no capabilities, a syscall allowlist, resource limits and a timeout;
+- fuzz targets for every parser path.
+
+Two of the seven indicators read a module's own claims instead of measuring it:
+- `S-OLD-SDK` reports the protocol version a module writes in its `contractenvmetav0` section.
+- `S-SEP41-DEVIATION` fires when a module declares three or more of the ten SEP-41 function names (enough to read as a token claim) and the signatures it declares differ from the interface.
+
+A module without `S-SEP41-DEVIATION` hasn't been shown to conform. A module that declares nothing token-like is never compared, and neither indicator looks at behaviour, events or what the declared types mean. So `NC-SEP41-CONFORMANCE` stays in `not_checked` even when the indicator fires.
+
+Not built: what AGENTS.md §4 puts outside v1. That includes fuzzy similarity and dynamic analysis, which ADR 0007 approved as Phase 2 scope; their design still needs its own approval, and the work starts after the Phase 1 exit. The GitHub Action is the exception. It was built under written approval dated 2026-12-03, and it is the S-7 CI action, not Repo Guard, which ADR 0003 keeps parked.
 
 ## Quick start
 
-Prerequisites: Rust via rustup (the toolchain in `rust-toolchain.toml` installs automatically). Docker for the sandbox.
+You need Rust via rustup; the toolchain in `rust-toolchain.toml` installs itself. The sandbox also needs Docker.
 
 ```bash
 git clone https://github.com/SoroSentinel/Sorosentinel-scan.git
@@ -62,6 +95,7 @@ cargo run -p scan-cli -- path/to/contract.wasm
 | `make verify` | rustfmt check, clippy `-D warnings`, tests, contract test |
 | `make test` | `cargo test` |
 | `make test-contract` | Check pinned schema checksums, validate `ScanReport` output against Intel's pinned schema |
+| `make action-test` | Test the composite action against a fake scanner and a local release mirror (no network) |
 | `make pin-schemas` | Re-pin Intel's schemas at `INTEL_SCHEMAS_TAG` (needs network) |
 | `make sandbox` | Build the sandbox image |
 | `make fuzz` | Run each fuzz target for `FUZZ_SECONDS` (default 60) |
@@ -73,41 +107,91 @@ cargo run -p scan-cli -- path/to/contract.wasm                 # ScanReport JSON
 cargo run -p scan-cli -- path/to/contract.wasm --format sarif  # the same report as SARIF 2.1.0
 ```
 
-JSON is the default, the complete record, and what Intel consumes. `--format
-sarif` renders the same `ScanReport` for code-scanning tools: one run, one
-artifact named `<wasm_sha256>.wasm`, one result per indicator and per
-`not_checked` code. Informational indicators are SARIF `kind: informational`;
-everything else, including the `not_checked` codes, is `kind: review`, and every
-result is `level: none` because no Scan output is a determination (§3.3). A rule
-carries only its `id`: approved rule text needs an Intel template and a pin,
-which this repo does not have yet, so `message.text` is the code plus its
-`key=value` facts and nothing else (§5). Failures still exit 1 with
-`{"error": "<code>"}` on stderr and no stdout.
+JSON is the default. It is the complete record, and it is what Intel reads.
+`--format sarif` renders the same `ScanReport` for code-scanning tools: one
+run, one artifact named `<wasm_sha256>.wasm`, and one result per indicator and
+per `not_checked` code.
+
+- Informational indicators are SARIF `kind: informational`. Everything else,
+  including the `not_checked` codes, is `kind: review`.
+- Every result is `level: none`, because no Scan output is a determination
+  (§3.3).
+- A rule carries only its `id`. Approved rule text needs an Intel template and
+  a pin, which this repo doesn't have yet, so `message.text` is the code plus
+  its `key=value` facts and nothing else (§5).
+
+Failures still exit 1, with `{"error": "<code>"}` on stderr and nothing on
+stdout.
 
 `--known-bad-hashes <file>` works with either format.
 
+### GitHub Action
+
+`action/` is a composite action for repositories that build Soroban contracts.
+It downloads the release named by `version`, checks the archive against the
+release's `SHA256SUMS` and its Sigstore build provenance attestation, scans
+every module the `paths` globs match, and writes one SARIF 2.1.0 log. The scan
+step opens no network connection; only the download and attestation steps do.
+
+```yaml
+permissions:
+  contents: read
+  security-events: write   # omit and the log is kept as a workflow artifact
+steps:
+  - uses: actions/checkout@<full commit SHA>
+  - uses: SoroSentinel/Sorosentinel-scan/action@<full commit SHA>
+    with:
+      paths: target/wasm32*/release/*.wasm
+```
+
+| Input | Default | What it does |
+|---|---|---|
+| `version` | `v0.1.0` | Release tag to download and verify. A tag, never `latest`. |
+| `paths` | `target/wasm32*/release/*.wasm` | Newline- or comma-separated globs relative to the workspace. `**` matches across directories; `..`, absolute paths and symlinks leaving the workspace are refused. |
+| `sarif-file` | `sorosentinel-scan.sarif` | Workspace-relative path of the merged log. |
+| `target` | detected | Release triple: `x86_64-unknown-linux-gnu` on Linux x86_64, `aarch64-apple-darwin` on macOS arm64. |
+| `known-bad-hashes` | none | Local file of known-bad SHA-256 hashes, one per line. Never fetched. |
+| `scan-repository` | `SoroSentinel/Sorosentinel-scan` | Repository publishing the verified release; change only to test a fork's release. |
+| `upload-sarif` | `true` | Upload to code scanning, with an artifact fallback. |
+
+Outputs: `sarif-file`, `files-scanned`, `unanalyzable`.
+
+| Situation | What happens |
+|---|---|
+| No module matches `paths` | The step fails and prints the pattern and a build hint |
+| The archive or attestation doesn't match | The step fails before anything is scanned |
+| A module is over the 1 MiB cap, or Scan rejects it | It becomes a `SCAN-UNANALYZABLE` SARIF result, so it can't go missing |
+| The workflow token can't write `security-events` (pull requests from forks) | The log is uploaded as the `sorosentinel-scan-sarif` artifact, and a notice says so |
+
+The log follows the CLI's SARIF rules above. `SCAN-UNANALYZABLE` is the
+action's one addition. `make action-test` covers every situation in the table
+against a fake scanner.
+
+The action was built under written approval dated 2026-12-03 (BUILD_PLAN_3-10,
+item #7, recorded in ADR 0007).
+
 ### Fuzz seeds
 
-`make fuzz` builds synthetic WASM seeds from the same byte builders as the unit
-tests (`crates/scan-core/tests/fuzz_seeds.rs`) into the gitignored corpus. Real
-deployed modules reach parser paths synthetic seeds do not: drop `.wasm` files in
-`fuzz/seeds/scan/` and `make fuzz` passes that directory to every WASM target
-(`scan`, `parse`, `env_meta`, `spec`). It is gitignored, so downloaded modules are never
-committed; check the license of anything you put there.
+`make fuzz` builds synthetic WASM seeds into the gitignored corpus, from the
+same byte builders the unit tests use (`crates/scan-core/tests/fuzz_seeds.rs`).
+Real deployed modules reach parser paths that synthetic seeds don't. Drop
+`.wasm` files in `fuzz/seeds/scan/` and `make fuzz` passes that directory to
+every WASM target (`scan`, `parse`, `env_meta`, `spec`). The directory is
+gitignored, so downloaded modules are never committed. Check the license of
+anything you put there.
 
-Fetching real modules is Intel's job, not this repo's: `sorosentinel-intel`
-depends on an HTTP client and the Stellar XDR definitions, and `scan-core`
-deliberately depends on neither (`wasmparser`, `sha2`, `serde`). From an Intel
-checkout:
+Intel fetches real modules, because it already has an HTTP client and the
+Stellar XDR definitions. `scan-core` deliberately has neither; its dependencies
+are `wasmparser`, `sha2` and `serde`. From an Intel checkout:
 
 ```sh
 go run ./cmd/intel-fuzz-seeds -out ../Sorosentinel-scan/fuzz/seeds/scan -span 5000
 ```
 
-Measured on testnet on 2026-10-28: 3000 ledgers yielded 73 distinct modules
-(1.1 MB), so use a wide `-span`. Deployed contract bytecode is public ledger
-data used here only as parser input; it carries no license grant for anything
-else, which is why the directory stays gitignored and nothing is committed.
+On testnet on 2026-10-28, 3,000 ledgers yielded 73 distinct modules (1.1 MB),
+so use a wide `-span`. Deployed contract bytecode is public ledger data, used
+here only as parser input. Being public grants no license for anything else,
+which is why the directory stays gitignored.
 
 ## Repository layout
 
@@ -115,17 +199,18 @@ else, which is why the directory stays gitignored and nothing is committed.
 |---|---|
 | `crates/scan-core/` | Parser, limits, indicators, `ScanReport` |
 | `crates/scan-cli/` | `sorosentinel-scan` binary |
+| `action/` | Composite GitHub Action: verified download, `SCAN-UNANALYZABLE`/SARIF mapping, tests |
 | `sandbox/` | Container image, `run.sh` and the seccomp profile (see `sandbox/README.md`) |
 | `intel-schemas/` | Intel's `ScanReport` schema pinned at a tag (generated by `scripts/pin-intel-schemas.sh`; do not edit) |
 | `fuzz/` | cargo-fuzz targets and seeds |
 
 ## Contributing
 
-Pick an open issue (every issue is labeled by difficulty, type and area; new contributors can start with `good first issue`), comment to be assigned, then follow [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Every PR must pass `make verify`. AI coding agents must follow [AGENTS.md](AGENTS.md).
+Every issue is labelled by difficulty, type and area, and `good first issue` is the place to start. Comment on one to be assigned, then follow [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Every PR must pass `make verify`. AI coding agents must follow [AGENTS.md](AGENTS.md).
 
 ## Security
 
-Do not open public issues for vulnerabilities. See [SECURITY.md](SECURITY.md). This code is **not audited**.
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in a public issue. This code has **not been audited**.
 
 ## Contributors
 

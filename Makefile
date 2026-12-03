@@ -3,7 +3,7 @@
 
 CARGO ?= cargo
 
-.PHONY: deps fmt lint test test-contract schemas-check pin-schemas gen fuzz fuzz-seeds sandbox verify
+.PHONY: deps fmt lint test test-contract schemas-check pin-schemas gen fuzz fuzz-seeds sandbox action-test verify
 
 deps:
 	$(CARGO) fetch --locked
@@ -63,4 +63,10 @@ fuzz-seeds:
 sandbox:
 	docker build -f sandbox/Dockerfile -t sorosentinel-scan .
 
-verify: lint test test-contract
+# Composite GitHub Action (action/): shell and node syntax, action.yml parses
+# and every `uses:` is pinned by SHA, then the action's own tests against a
+# fake scanner and a file:// release mirror. No network, no real WASM.
+action-test:
+	bash action/test.sh
+
+verify: lint test test-contract action-test
