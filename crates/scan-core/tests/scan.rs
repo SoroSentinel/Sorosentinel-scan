@@ -1579,3 +1579,109 @@ fn test_sandbox_seccomp_policy() {
         );
     }
 }
+
+// ---- issue #102 ----
+
+#[test]
+fn test_missing_auth_import_matrix() {
+    // Codes verified against soroban-env-common/env.json at rs-soroban-env
+    // v22.1.3, v29.0.1 and v30.0.0, where they are identical: writes are
+    // `ledger.put_contract_data` ("l", "_") and `ledger.del_contract_data`
+    // ("l", "2"); auth checks are `address.require_auth` ("a", "0") and
+    // `address.require_auth_for_args` ("a", "_").
+    // Each cell is (label, host imports, expected indicator codes in report order).
+    type Cell = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static [&'static str],
+    );
+    let cells: [Cell; 9] = [
+        ("write, no auth", &[("l", "_")], &["S-NO-AUTH-CHECK"]),
+        ("delete, no auth", &[("l", "2")], &["S-NO-AUTH-CHECK"]),
+        (
+            "write and delete, no auth",
+            &[("l", "_"), ("l", "2")],
+            &["S-NO-AUTH-CHECK"],
+        ),
+        ("write plus require_auth", &[("l", "_"), ("a", "0")], &[]),
+        (
+            "delete plus require_auth_for_args",
+            &[("l", "2"), ("a", "_")],
+            &[],
+        ),
+        (
+            "writes plus both auth functions",
+            &[("l", "_"), ("l", "2"), ("a", "0"), ("a", "_")],
+            &[],
+        ),
+        ("reads only, no auth", &[("l", "0"), ("l", "1")], &[]),
+        ("no storage at all", &[("d", "_")], &["S-CROSS-CALL"]),
+        (
+            "write plus authorize_as_curr_contract",
+            &[("l", "_"), ("a", "3")],
+            &["S-NO-AUTH-CHECK"],
+        ),
+    ];
+    for (label, imports, expected) in cells {
+        assert_eq!(
+            &codes(&module(imports, &["f"], &[SPEC])),
+            expected,
+            "{label}"
+        );
+    }
+
+    // The evidence names the imports it saw, in a fixed order that the module's
+    // own import order cannot change.
+    let for_order = |imports: &[(&str, &str)]| {
+        let r = scan(
+            &module(imports, &["f"], &[SPEC]),
+            &KnownBadHashes::default(),
+        )
+        .unwrap();
+        r.indicators
+            .iter()
+            .find(|i| i.code == "S-NO-AUTH-CHECK")
+            .and_then(|i| i.facts.get("storage_write_imports"))
+            .cloned()
+    };
+    let forward = for_order(&[("l", "_"), ("l", "2")]);
+    let reversed = for_order(&[("l", "2"), ("l", "_")]);
+    assert_eq!(
+        forward.as_deref(),
+        Some("ledger.put_contract_data,ledger.del_contract_data"),
+    );
+    assert_eq!(
+        forward, reversed,
+        "report order follows the rule, not the bytes"
+    );
+
+    // It stays informational and keeps the disclosure: an import list says
+    // nothing about the auth logic inside a called contract.
+    let r = scan(
+        &module(&[("l", "_"), ("l", "6")], &["f"], &[SPEC]),
+        &KnownBadHashes::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        r.indicators.iter().map(|i| i.code).collect::<Vec<&str>>(),
+        ["S-NO-AUTH-CHECK", "S-UPGRADEABLE"],
+    );
+    assert!(r.indicators.iter().all(|i| i.informational));
+    assert!(
+        r.not_checked.contains(&"NC-AUTH-CHECKS"),
+        "{:?}",
+        r.not_checked
+    );
+
+    // A spec that names `require_auth` is an author's claim, not an import, so it
+    // does not silence the indicator (AGENTS.md §7: custom sections are claims).
+    let claimed = spec_function("require_auth");
+    assert_eq!(
+        codes(&module(
+            &[("l", "_")],
+            &["f"],
+            &[("contractspecv0", &claimed)],
+        )),
+        ["S-NO-AUTH-CHECK"],
+    );
+}

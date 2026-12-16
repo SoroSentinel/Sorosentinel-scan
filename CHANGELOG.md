@@ -24,6 +24,15 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
   `S-CREATES-CONTRACTS` now also covers `ledger.create_asset_contract`
   (`("l", "4")`), the host function that deploys a Stellar Asset Contract.
   `RULESET_VERSION` is `2026.12.0` because both change what a report emits.
+- `feat(scan-core)`: `S-NO-AUTH-CHECK`, an informational indicator for a module
+  that imports storage writes (`ledger.put_contract_data`,
+  `ledger.del_contract_data`) while importing neither `address.require_auth` nor
+  `address.require_auth_for_args`. The import list is the whole basis: a write can
+  be reached through a cross-contract call and the signature check can live in the
+  contract called, so the indicator over-reports by design, names the imports it
+  saw in `storage_write_imports`, and leaves `NC-AUTH-CHECKS` in `not_checked`.
+  `address.authorize_as_curr_contract` does not suppress it, because it authorizes
+  as the contract rather than requiring a signer. `RULESET_VERSION` is `2026.12.1`.
 
 ## [0.1.0] - 2026-11-01
 
