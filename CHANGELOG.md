@@ -33,6 +33,11 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
   saw in `storage_write_imports`, and leaves `NC-AUTH-CHECKS` in `not_checked`.
   `address.authorize_as_curr_contract` does not suppress it, because it authorizes
   as the contract rather than requiring a signer. `RULESET_VERSION` is `2026.12.1`.
+- `test(scan-core)`: regression guards for the four wave-12 contract cases —
+  `#![forbid(unsafe_code)]` read back from both crate roots and every source file
+  under them, zero-length `contractspecv0` / `contractenvmetav0` sections, the
+  per-import basis of `S-CREATES-CONTRACTS`, and the storage-write/auth matrix
+  above.
 
 ## [0.1.0] - 2026-11-01
 

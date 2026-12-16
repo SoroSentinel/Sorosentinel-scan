@@ -1580,7 +1580,196 @@ fn test_sandbox_seccomp_policy() {
     }
 }
 
-// ---- issue #102 ----
+// ---- issues #93, #94, #100, #102 ----
+
+/// Every `.rs` file under `dir`, walked depth-first and sorted so the order is
+/// stable across runs and platforms.
+fn rust_sources(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(current) = stack.pop() {
+        let entries = std::fs::read_dir(&current).unwrap_or_else(|e| panic!("{current:?}: {e}"));
+        for entry in entries {
+            let path = entry.unwrap_or_else(|e| panic!("{current:?}: {e}")).path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+const FORBID_UNSAFE: &str = "#![forbid(unsafe_code)]";
+
+#[test]
+fn test_forbid_unsafe_code_across_workspace_crates() {
+    // `forbid(unsafe_code)` covers only the crate whose root declares it, and an
+    // `#[allow(unsafe_code)]` on one item reopens the hole the attribute exists to
+    // close. Both crates parse hostile bytes, so the guarantee is read back from
+    // the sources rather than assumed from a comment (AGENTS.md §7).
+    let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut walked = 0;
+    for (krate, root_file) in [("scan-core", "lib.rs"), ("scan-cli", "main.rs")] {
+        let src = workspace.join(krate).join("src");
+        let files = rust_sources(&src);
+        assert!(!files.is_empty(), "no Rust sources under {src:?}");
+        let root = src.join(root_file);
+        let text = std::fs::read_to_string(&root).unwrap_or_else(|e| panic!("{root:?}: {e}"));
+        assert!(
+            text.lines()
+                .map(str::trim)
+                .any(|line| line == FORBID_UNSAFE),
+            "{krate}: {root:?} does not enforce `{FORBID_UNSAFE}` on its crate root",
+        );
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            for (n, raw) in text.lines().enumerate() {
+                // Text after `//` is prose about the rule; only code can break it.
+                let code = raw.split("//").next().unwrap_or_default().trim();
+                if code.contains("unsafe") && code != FORBID_UNSAFE {
+                    panic!(
+                        "{krate}: {}:{} reintroduces `unsafe`: {code}",
+                        path.display(),
+                        n + 1,
+                    );
+                }
+            }
+        }
+        walked += files.len();
+    }
+    assert!(walked >= 2, "only {walked} sources were walked");
+}
+
+#[test]
+fn test_empty_custom_sections() {
+    let zero: &[u8] = b"";
+
+    // A zero-length section is a claim with nothing behind it: still a section,
+    // never a value. `contractenvmetav0` of zero bytes must not read as protocol
+    // 0, and `contractspecv0` of zero bytes must not read as an empty interface.
+    let bytes = module(&[], &["f"], &[SPEC, (ENVMETA, zero)]);
+    let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
+    assert!(r.claimed_meta.spec_present, "the empty section is present");
+    assert_eq!(
+        r.claimed_meta.protocol_version, None,
+        "no bytes, so no claim",
+    );
+    assert!(r.indicators.is_empty(), "{:?}", r.indicators);
+    assert_eq!(r.not_checked, NOT_CHECKED.to_vec());
+    let parsed = parse(&bytes).unwrap();
+    assert_eq!(
+        parsed.custom_sections,
+        ["contractspecv0", "contractenvmetav0"]
+    );
+    assert_eq!(parsed.spec_bodies, vec![Vec::<u8>::new()]);
+    assert_eq!(parsed.env_meta_bodies, vec![Vec::<u8>::new()]);
+
+    // An empty env-meta with no spec at all: the missing spec is still reported
+    // and the empty claim adds nothing to it.
+    assert_eq!(
+        codes(&module(&[], &["f"], &[(ENVMETA, zero)])),
+        ["S-NO-SPEC"]
+    );
+
+    // Two env-meta sections cancel however they are filled in, and an empty one
+    // next to a legible claim cancels that claim too: a module that shouts is not
+    // trusted with a guess (see `crate::meta::sole_body`).
+    let readable = env_meta(0, 23, 0);
+    for customs in [
+        vec![(ENVMETA, zero), (ENVMETA, zero), SPEC],
+        vec![(ENVMETA, &readable[..]), (ENVMETA, zero), SPEC],
+    ] {
+        let bytes = module(&[], &["f"], &customs);
+        let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
+        assert_eq!(r.claimed_meta.protocol_version, None, "{:?}", customs);
+        assert!(r.indicators.is_empty(), "{:?}", r.indicators);
+    }
+
+    // A nameless, bodyless section is an ordinary custom section: it parses, and
+    // no indicator is invented for it.
+    let bytes = module(&[], &["f"], &[("", zero), SPEC]);
+    assert!(codes(&bytes).is_empty(), "{:?}", codes(&bytes));
+    assert_eq!(
+        parse(&bytes).unwrap().custom_sections,
+        ["", "contractspecv0"]
+    );
+
+    // The spec is only compared when it can be decoded. The same function list
+    // behind a real body deviates; behind zero bytes it claims nothing, so the
+    // module is left unjudged rather than judged empty.
+    let tokenish: Vec<u8> = ["allowance", "approve", "balance"]
+        .iter()
+        .flat_map(|name| spec_function(name))
+        .collect();
+    assert_eq!(
+        codes(&module(&[], &["f"], &[("contractspecv0", &tokenish)])),
+        ["S-SEP41-DEVIATION"],
+    );
+    assert!(codes(&module(&[], &["f"], &[SPEC])).is_empty());
+}
+
+#[test]
+fn test_creates_contracts_indicator() {
+    // Each contract-deployment host function raises it on its own. Names and
+    // compact codes come from soroban-env-common/env.json at rs-soroban-env
+    // v30.0.0 (identical at v22.1.3). The indicator carries no facts, so the
+    // fixtures are one import each: that is how the exact import is pinned to the
+    // indicator without inventing a report field.
+    let creators = [
+        ("ledger.create_contract", ("l", "3")),
+        ("ledger.create_contract_with_constructor", ("l", "e")),
+        ("ledger.create_asset_contract", ("l", "4")),
+    ];
+    for (human, import) in creators {
+        assert_eq!(
+            codes(&module(&[import], &["deploy"], &[SPEC])),
+            ["S-CREATES-CONTRACTS"],
+            "{human}",
+        );
+    }
+
+    // All three at once is one capability, reported once, informationally.
+    let imports: Vec<(&str, &str)> = creators.iter().map(|(_, import)| *import).collect();
+    let r = scan(
+        &module(&imports, &["deploy"], &[SPEC]),
+        &KnownBadHashes::default(),
+    )
+    .unwrap();
+    let fired = r
+        .indicators
+        .iter()
+        .filter(|i| i.code == "S-CREATES-CONTRACTS")
+        .collect::<Vec<_>>();
+    assert_eq!(fired.len(), 1, "{:?}", r.indicators);
+    assert!(fired[0].informational, "never raises a level alone");
+    assert!(
+        fired[0].facts.is_empty(),
+        "the code is the whole claim in this ruleset",
+    );
+    assert_eq!(r.not_checked, NOT_CHECKED.to_vec());
+
+    // Negative fixtures: reading, uploading and replacing are not creating, and a
+    // matching code in a foreign module or with extra digits does not match.
+    for import in [
+        ("l", "0"),
+        ("l", "1"),
+        ("l", "5"),
+        ("l", "6"),
+        ("x", "3"),
+        ("l", "03"),
+    ] {
+        let got = codes(&module(&[import], &["deploy"], &[SPEC]));
+        assert!(
+            !got.contains(&"S-CREATES-CONTRACTS"),
+            "{import:?} was read as contract creation: {got:?}",
+        );
+    }
+    // A contract that only exports local functions creates nothing.
+    assert!(codes(&module(&[], &["deploy"], &[SPEC])).is_empty());
+}
 
 #[test]
 fn test_missing_auth_import_matrix() {
