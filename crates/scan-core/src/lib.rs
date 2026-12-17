@@ -16,4 +16,4 @@ pub use report::{
 pub use sarif::to_sarif;
 
 /// Stamped into every report. Change it whenever detectors or caps change.
-pub const RULESET_VERSION: &str = "2026.12.1";
+pub const RULESET_VERSION: &str = "2026.12.2";
