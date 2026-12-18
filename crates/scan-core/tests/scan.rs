@@ -2779,3 +2779,143 @@ fn test_custom_scan_limits() {
         Err(ScanError::LimitExceeded("custom_sections"))
     );
 }
+
+// ---- issues #103, #104, #112, #116 ----
+
+#[test]
+fn test_require_auth_for_args_recognized() {
+    // Importing only `address.require_auth_for_args` ("a", "_") alongside
+    // storage writes (`put_contract_data` / `del_contract_data`) satisfies the
+    // auth-import check and must not emit `S-NO-AUTH-CHECK`.
+    let put_with_auth_args = module(&[("l", "_"), ("a", "_")], &["write"], &[SPEC]);
+    let del_with_auth_args = module(&[("l", "2"), ("a", "_")], &["remove"], &[SPEC]);
+    let both_with_auth_args = module(&[("l", "_"), ("l", "2"), ("a", "_")], &["mutate"], &[SPEC]);
+
+    for (label, bytes) in [
+        ("put + require_auth_for_args", put_with_auth_args),
+        ("del + require_auth_for_args", del_with_auth_args),
+        ("put+del + require_auth_for_args", both_with_auth_args),
+    ] {
+        let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
+        assert!(
+            !report
+                .indicators
+                .iter()
+                .any(|i| i.code == "S-NO-AUTH-CHECK"),
+            "{label}: unexpected S-NO-AUTH-CHECK: {:?}",
+            report.indicators
+        );
+        assert!(
+            report.not_checked.contains(&"NC-AUTH-CHECKS"),
+            "{label}: must preserve NC-AUTH-CHECKS disclosure"
+        );
+    }
+
+    // Contrast: same storage writes without any auth import still flag `S-NO-AUTH-CHECK`.
+    let no_auth = module(&[("l", "_"), ("l", "2")], &["mutate"], &[SPEC]);
+    assert_eq!(codes(&no_auth), ["S-NO-AUTH-CHECK"]);
+}
+
+#[test]
+fn test_outdated_sdk_threshold_boundaries() {
+    let floor = scan_core::detectors::OLD_PROTOCOL_FLOOR;
+
+    // Below threshold (floor - 1): fires `S-OLD-SDK` as informational.
+    let below = env_meta(0, floor - 1, 0);
+    let report_below = claim_of(&[(ENVMETA, below.as_slice())]);
+    assert_eq!(report_below.claimed_meta.protocol_version, Some(floor - 1));
+    assert_eq!(report_below.indicators.len(), 1);
+    assert_eq!(report_below.indicators[0].code, "S-OLD-SDK");
+    assert!(report_below.indicators[0].informational);
+    assert_eq!(
+        report_below.indicators[0].facts["claimed_protocol_version"],
+        (floor - 1).to_string()
+    );
+    assert_eq!(report_below.indicators[0].facts["claimed_pre_release"], "0");
+
+    // At threshold (floor): does not fire `S-OLD-SDK`.
+    let at = env_meta(0, floor, 0);
+    let report_at = claim_of(&[(ENVMETA, at.as_slice())]);
+    assert_eq!(report_at.claimed_meta.protocol_version, Some(floor));
+    assert!(
+        !report_at.indicators.iter().any(|i| i.code == "S-OLD-SDK"),
+        "at-threshold protocol {floor} must not fire S-OLD-SDK"
+    );
+
+    // Above threshold (floor + 1): does not fire `S-OLD-SDK`.
+    let above = env_meta(0, floor + 1, 0);
+    let report_above = claim_of(&[(ENVMETA, above.as_slice())]);
+    assert_eq!(report_above.claimed_meta.protocol_version, Some(floor + 1));
+    assert!(
+        !report_above
+            .indicators
+            .iter()
+            .any(|i| i.code == "S-OLD-SDK"),
+        "above-threshold protocol {} must not fire S-OLD-SDK",
+        floor + 1
+    );
+}
+
+#[test]
+fn test_ttl_bump_only_no_missing_auth_fp() {
+    // Soroban ledger read and TTL-extension host imports (env.json module "l"):
+    //   has_contract_data                            = ("l", "0")
+    //   get_contract_data                            = ("l", "1")
+    //   extend_contract_data_ttl                     = ("l", "7")
+    //   extend_current_contract_instance_and_code_ttl = ("l", "8")
+    //   extend_contract_instance_and_code_ttl        = ("l", "9")
+    //   extend_contract_instance_ttl                 = ("l", "c")
+    // Permissionless TTL bumping plus storage reads without `require_auth` must
+    // not falsely trigger `S-NO-AUTH-CHECK`.
+    let bytes = module(
+        &[
+            ("l", "0"),
+            ("l", "1"),
+            ("l", "7"),
+            ("l", "8"),
+            ("l", "9"),
+            ("l", "c"),
+        ],
+        &["bump_ttl", "read_state"],
+        &[SPEC],
+    );
+    let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
+    assert!(
+        !report
+            .indicators
+            .iter()
+            .any(|i| i.code == "S-NO-AUTH-CHECK"),
+        "TTL extension + read imports must not trigger S-NO-AUTH-CHECK: {:?}",
+        report.indicators
+    );
+    assert!(report.indicators.is_empty());
+    assert!(report.not_checked.contains(&"NC-AUTH-CHECKS"));
+}
+
+#[test]
+fn test_custom_account_check_auth_export() {
+    let custom_account_bytes = module(&[("l", "1")], &["__check_auth", "transfer"], &[SPEC]);
+    let custom_mod = parse(&custom_account_bytes).unwrap();
+    assert!(
+        custom_mod
+            .function_exports
+            .iter()
+            .any(|e| e == "__check_auth")
+    );
+    assert!(custom_mod.exports(scan_core::detectors::CUSTOM_ACCOUNT_AUTH_EXPORT));
+    assert!(scan_core::detectors::is_custom_account(&custom_mod));
+
+    let custom_report = scan(&custom_account_bytes, &KnownBadHashes::default()).unwrap();
+    assert!(custom_report.indicators.is_empty());
+    assert!(custom_report.not_checked.contains(&"NC-AUTH-CHECKS"));
+
+    // Regular contracts without `__check_auth` are unaffected.
+    let regular_bytes = module(&[("l", "1")], &["transfer", "balance"], &[SPEC]);
+    let regular_mod = parse(&regular_bytes).unwrap();
+    assert!(!regular_mod.exports(scan_core::detectors::CUSTOM_ACCOUNT_AUTH_EXPORT));
+    assert!(!scan_core::detectors::is_custom_account(&regular_mod));
+
+    let regular_report = scan(&regular_bytes, &KnownBadHashes::default()).unwrap();
+    assert!(regular_report.indicators.is_empty());
+    assert!(regular_report.not_checked.contains(&"NC-AUTH-CHECKS"));
+}
