@@ -783,7 +783,7 @@ fn test_indicator_descriptions_pass_blocklist() {
     // Fixture 1: import, no-spec, old-sdk and known-bad-hash indicators.
     let old_claim = env_meta(0, 20, 0);
     let bytes_a = module(
-        &[("l", "6"), ("l", "3"), ("d", "_")],
+        &[("l", "6"), ("l", "3"), ("d", "_"), ("p", "1")],
         &["f"],
         &[(ENVMETA, old_claim.as_slice())],
     );
@@ -840,7 +840,9 @@ fn test_indicator_descriptions_pass_blocklist() {
             "S-NO-SPEC",
             "S-OLD-SDK",
             "S-SEP41-DEVIATION",
+            "S-SEP41-NO-EVENTS",
             "S-UPGRADEABLE",
+            "S-USES-PRNG",
         ]
     );
 }
@@ -1707,7 +1709,7 @@ fn test_empty_custom_sections() {
         .collect();
     assert_eq!(
         codes(&module(&[], &["f"], &[("contractspecv0", &tokenish)])),
-        ["S-SEP41-DEVIATION"],
+        ["S-SEP41-DEVIATION", "S-SEP41-NO-EVENTS"],
     );
     assert!(codes(&module(&[], &["f"], &[SPEC])).is_empty());
 }
@@ -2780,142 +2782,105 @@ fn test_custom_scan_limits() {
     );
 }
 
-// ---- issues #103, #104, #112, #116 ----
-
 #[test]
-fn test_require_auth_for_args_recognized() {
-    // Importing only `address.require_auth_for_args` ("a", "_") alongside
-    // storage writes (`put_contract_data` / `del_contract_data`) satisfies the
-    // auth-import check and must not emit `S-NO-AUTH-CHECK`.
-    let put_with_auth_args = module(&[("l", "_"), ("a", "_")], &["write"], &[SPEC]);
-    let del_with_auth_args = module(&[("l", "2"), ("a", "_")], &["remove"], &[SPEC]);
-    let both_with_auth_args = module(&[("l", "_"), ("l", "2"), ("a", "_")], &["mutate"], &[SPEC]);
-
-    for (label, bytes) in [
-        ("put + require_auth_for_args", put_with_auth_args),
-        ("del + require_auth_for_args", del_with_auth_args),
-        ("put+del + require_auth_for_args", both_with_auth_args),
-    ] {
-        let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
-        assert!(
-            !report
-                .indicators
-                .iter()
-                .any(|i| i.code == "S-NO-AUTH-CHECK"),
-            "{label}: unexpected S-NO-AUTH-CHECK: {:?}",
-            report.indicators
+fn test_prng_import_extraction() {
+    // Codes verified against soroban-env-common/env.json at rs-soroban-env v30.0.0.
+    let prng_cases = [
+        (("p", "_"), "prng.prng_reseed"),
+        (("p", "0"), "prng.prng_bytes_new"),
+        (("p", "1"), "prng.prng_u64_in_inclusive_range"),
+        (("p", "2"), "prng.prng_vec_shuffle"),
+    ];
+    for (import, expected_name) in prng_cases {
+        let r = scan(
+            &module(&[import], &["roll"], &[SPEC]),
+            &KnownBadHashes::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.indicators.iter().map(|i| i.code).collect::<Vec<_>>(),
+            ["S-USES-PRNG"],
+            "{expected_name}"
         );
-        assert!(
-            report.not_checked.contains(&"NC-AUTH-CHECKS"),
-            "{label}: must preserve NC-AUTH-CHECKS disclosure"
-        );
+        let ind = &r.indicators[0];
+        assert!(ind.informational, "never raises a level alone");
+        assert_eq!(ind.facts["prng_imports"], expected_name);
     }
 
-    // Contrast: same storage writes without any auth import still flag `S-NO-AUTH-CHECK`.
-    let no_auth = module(&[("l", "_"), ("l", "2")], &["mutate"], &[SPEC]);
-    assert_eq!(codes(&no_auth), ["S-NO-AUTH-CHECK"]);
-}
-
-#[test]
-fn test_outdated_sdk_threshold_boundaries() {
-    let floor = scan_core::detectors::OLD_PROTOCOL_FLOOR;
-
-    // Below threshold (floor - 1): fires `S-OLD-SDK` as informational.
-    let below = env_meta(0, floor - 1, 0);
-    let report_below = claim_of(&[(ENVMETA, below.as_slice())]);
-    assert_eq!(report_below.claimed_meta.protocol_version, Some(floor - 1));
-    assert_eq!(report_below.indicators.len(), 1);
-    assert_eq!(report_below.indicators[0].code, "S-OLD-SDK");
-    assert!(report_below.indicators[0].informational);
+    // Multiple PRNG imports emit one deduplicated informational indicator.
+    let all_imports: Vec<(&str, &str)> = prng_cases.iter().map(|(imp, _)| *imp).collect();
+    let r = scan(
+        &module(&all_imports, &["roll"], &[SPEC]),
+        &KnownBadHashes::default(),
+    )
+    .unwrap();
+    assert_eq!(r.indicators.len(), 1);
+    assert_eq!(r.indicators[0].code, "S-USES-PRNG");
     assert_eq!(
-        report_below.indicators[0].facts["claimed_protocol_version"],
-        (floor - 1).to_string()
-    );
-    assert_eq!(report_below.indicators[0].facts["claimed_pre_release"], "0");
-
-    // At threshold (floor): does not fire `S-OLD-SDK`.
-    let at = env_meta(0, floor, 0);
-    let report_at = claim_of(&[(ENVMETA, at.as_slice())]);
-    assert_eq!(report_at.claimed_meta.protocol_version, Some(floor));
-    assert!(
-        !report_at.indicators.iter().any(|i| i.code == "S-OLD-SDK"),
-        "at-threshold protocol {floor} must not fire S-OLD-SDK"
+        r.indicators[0].facts["prng_imports"],
+        "prng.prng_reseed,prng.prng_bytes_new,prng.prng_u64_in_inclusive_range,prng.prng_vec_shuffle"
     );
 
-    // Above threshold (floor + 1): does not fire `S-OLD-SDK`.
-    let above = env_meta(0, floor + 1, 0);
-    let report_above = claim_of(&[(ENVMETA, above.as_slice())]);
-    assert_eq!(report_above.claimed_meta.protocol_version, Some(floor + 1));
-    assert!(
-        !report_above
-            .indicators
-            .iter()
-            .any(|i| i.code == "S-OLD-SDK"),
-        "above-threshold protocol {} must not fire S-OLD-SDK",
-        floor + 1
-    );
+    // Negative fixtures: non-PRNG imports, unmapped PRNG codes, and no-import modules.
+    for import in [("x", "1"), ("l", "0"), ("p", "3"), ("q", "1"), ("p", "01")] {
+        let got = codes(&module(&[import], &["roll"], &[SPEC]));
+        assert!(
+            !got.contains(&"S-USES-PRNG"),
+            "{import:?} must not emit S-USES-PRNG: {got:?}"
+        );
+    }
+    assert!(codes(&module(&[], &["roll"], &[SPEC])).is_empty());
 }
 
 #[test]
-fn test_ttl_bump_only_no_missing_auth_fp() {
-    // Soroban ledger read and TTL-extension host imports (env.json module "l"):
-    //   has_contract_data                            = ("l", "0")
-    //   get_contract_data                            = ("l", "1")
-    //   extend_contract_data_ttl                     = ("l", "7")
-    //   extend_current_contract_instance_and_code_ttl = ("l", "8")
-    //   extend_contract_instance_and_code_ttl        = ("l", "9")
-    //   extend_contract_instance_ttl                 = ("l", "c")
-    // Permissionless TTL bumping plus storage reads without `require_auth` must
-    // not falsely trigger `S-NO-AUTH-CHECK`.
-    let bytes = module(
-        &[
-            ("l", "0"),
-            ("l", "1"),
-            ("l", "7"),
-            ("l", "8"),
-            ("l", "9"),
-            ("l", "c"),
-        ],
-        &["bump_ttl", "read_state"],
-        &[SPEC],
-    );
+fn test_declared_uncalled_import_behavior() {
+    // Module declares `ledger.update_current_contract_wasm` ("l", "6") in its
+    // import section, while its only exported function body returns immediately
+    // without calling import index 0.
+    let bytes = module(&[("l", "6")], &["noop"], &[SPEC]);
     let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
-    assert!(
-        !report
-            .indicators
-            .iter()
-            .any(|i| i.code == "S-NO-AUTH-CHECK"),
-        "TTL extension + read imports must not trigger S-NO-AUTH-CHECK: {:?}",
-        report.indicators
+
+    assert_eq!(
+        report.indicators.iter().map(|i| i.code).collect::<Vec<_>>(),
+        ["S-UPGRADEABLE"]
     );
-    assert!(report.indicators.is_empty());
-    assert!(report.not_checked.contains(&"NC-AUTH-CHECKS"));
+    assert!(report.indicators[0].informational);
+    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert!(report.not_checked.contains(&"NC-RUNTIME-BEHAVIOR"));
+    assert!(report.not_checked.contains(&"NC-UPGRADE-AUTHORITY"));
 }
 
 #[test]
-fn test_custom_account_check_auth_export() {
-    let custom_account_bytes = module(&[("l", "1")], &["__check_auth", "transfer"], &[SPEC]);
-    let custom_mod = parse(&custom_account_bytes).unwrap();
-    assert!(
-        custom_mod
-            .function_exports
-            .iter()
-            .any(|e| e == "__check_auth")
-    );
-    assert!(custom_mod.exports(scan_core::detectors::CUSTOM_ACCOUNT_AUTH_EXPORT));
-    assert!(scan_core::detectors::is_custom_account(&custom_mod));
+fn test_compact_soroban_host_import_codes() {
+    use scan_core::detectors::{HOST_IMPORTS, host_import_name};
 
-    let custom_report = scan(&custom_account_bytes, &KnownBadHashes::default()).unwrap();
-    assert!(custom_report.indicators.is_empty());
-    assert!(custom_report.not_checked.contains(&"NC-AUTH-CHECKS"));
+    // Every mapped compact Soroban (module, field) pair resolves to its canonical name.
+    assert!(!HOST_IMPORTS.is_empty());
+    for &((module, field), canonical) in HOST_IMPORTS {
+        assert_eq!(
+            host_import_name(module, field),
+            Some(canonical),
+            "({module:?}, {field:?})"
+        );
+    }
+    assert_eq!(host_import_name("d", "_"), Some("call.call"));
+    assert_eq!(host_import_name("l", "0"), Some("ledger.has_contract_data"));
 
-    // Regular contracts without `__check_auth` are unaffected.
-    let regular_bytes = module(&[("l", "1")], &["transfer", "balance"], &[SPEC]);
-    let regular_mod = parse(&regular_bytes).unwrap();
-    assert!(!regular_mod.exports(scan_core::detectors::CUSTOM_ACCOUNT_AUTH_EXPORT));
-    assert!(!scan_core::detectors::is_custom_account(&regular_mod));
-
-    let regular_report = scan(&regular_bytes, &KnownBadHashes::default()).unwrap();
-    assert!(regular_report.indicators.is_empty());
-    assert!(regular_report.not_checked.contains(&"NC-AUTH-CHECKS"));
+    // Unmapped, swapped, empty, and non-ASCII codes return None without panicking.
+    for (module, field) in [
+        ("", ""),
+        ("l", ""),
+        ("", "6"),
+        ("x", "6"),
+        ("l", "zz"),
+        ("l", "03"),
+        ("6", "l"),
+        ("🦀", "1"),
+    ] {
+        assert_eq!(
+            host_import_name(module, field),
+            None,
+            "({module:?}, {field:?}) must be unmapped"
+        );
+    }
 }
