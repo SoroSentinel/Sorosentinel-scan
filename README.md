@@ -17,7 +17,7 @@ Scan is a Rust library and CLI that inspects deployed Soroban contract bytecode 
 - it ships no interface spec;
 - it claims an interface version older than anything currently deployed.
 
-The output is those indicators plus a list of what was not checked. It never gives a verdict.
+The output is static indicators plus a list of what was not checked. It never gives a verdict or a safety guarantee.
 
 Scan runs in three places:
 - Intel runs it as a one-shot job in a locked-down container.
@@ -98,7 +98,7 @@ cargo run -p scan-cli -- path/to/contract.wasm
 | `make verify` | rustfmt check, clippy `-D warnings`, tests, contract test |
 | `make test` | `cargo test` |
 | `make test-contract` | Check pinned schema checksums, validate `ScanReport` output against Intel's pinned schema |
-| `make action-test` | Test the composite action against a fake scanner and a local release mirror (no network) |
+| `make action-test` | Test the composite action against a stub scanner and a local release mirror (no network) |
 | `make pin-schemas` | Re-pin Intel's schemas at `INTEL_SCHEMAS_TAG` (needs network) |
 | `make sandbox` | Build the sandbox image |
 | `make fuzz` | Run each fuzz target for `FUZZ_SECONDS` (default 60) |
@@ -168,7 +168,7 @@ Outputs: `sarif-file`, `files-scanned`, `unanalyzable`.
 
 The log follows the CLI's SARIF rules above. `SCAN-UNANALYZABLE` is the
 action's one addition. `make action-test` covers every situation in the table
-against a fake scanner.
+against a stub scanner.
 
 The action was built under written approval dated 2026-12-03 (BUILD_PLAN_3-10,
 item #7, recorded in ADR 0007).

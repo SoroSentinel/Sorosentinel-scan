@@ -16,6 +16,17 @@ use scan_core::{KnownBadHashes, ScanError, scan, to_sarif};
 const USAGE: &str =
     "usage: sorosentinel-scan <file.wasm | -> [--known-bad-hashes <file>] [--format json|sarif]";
 
+const HELP: &str = "\
+usage: sorosentinel-scan <file.wasm | -> [--known-bad-hashes <file>] [--format json|sarif]
+
+Static analysis of Soroban contract WASM bytecode without executing it.
+Produces static indicators and a not_checked list, never a verdict or a safety guarantee.
+
+Options:
+  --known-bad-hashes <file>  Local file of known-bad SHA-256 hashes (one per line)
+  --format <json|sarif>      Output format: json (default) or sarif (SARIF 2.1.0)
+  -h, --help                 Print this help message and exit";
+
 /// JSON is the default and the complete record; SARIF is the same report
 /// rendered for code-scanning tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +90,10 @@ fn parse(args: &[String]) -> Result<Options, ()> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h") {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let options = match parse(&args) {
         Ok(options) => options,
         Err(()) => {
