@@ -138,9 +138,13 @@ pub fn scan_with_limits(
     let token_like = functions.as_deref().is_some_and(crate::spec::is_token_like);
     let sep41 = functions.as_deref().and_then(crate::spec::sep41_claim);
     let spec_present = module.has_custom_section(SPEC_SECTION);
+    let env_meta_present = module.has_custom_section(crate::meta::ENV_META_SECTION);
     let mut not_checked = NOT_CHECKED.to_vec();
     if !spec_present {
         not_checked.push("NC-SPEC-ABSENT");
+    }
+    if !env_meta_present {
+        not_checked.push("NC-ENVMETA-ABSENT");
     }
     let indicators = detect(
         &module,

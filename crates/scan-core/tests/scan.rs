@@ -25,6 +25,17 @@ fn codes(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+fn expected_not_checked(spec_absent: bool, env_meta_absent: bool) -> Vec<&'static str> {
+    let mut expected = NOT_CHECKED.to_vec();
+    if spec_absent {
+        expected.push("NC-SPEC-ABSENT");
+    }
+    if env_meta_absent {
+        expected.push("NC-ENVMETA-ABSENT");
+    }
+    expected
+}
+
 const SPEC: (&str, &[u8]) = ("contractspecv0", b"");
 
 #[test]
@@ -48,6 +59,17 @@ fn test_missing_spec_disclosed_in_not_checked() {
     let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
     assert!(!report.claimed_meta.spec_present);
     assert!(report.not_checked.contains(&"NC-SPEC-ABSENT"));
+}
+
+#[test]
+fn test_missing_envmeta_disclosed_in_not_checked() {
+    let report = scan(
+        &module(&[], &["hello"], &[SPEC]),
+        &KnownBadHashes::default(),
+    )
+    .unwrap();
+    assert_eq!(report.claimed_meta.protocol_version, None);
+    assert!(report.not_checked.contains(&"NC-ENVMETA-ABSENT"));
 }
 
 #[test]
@@ -611,6 +633,7 @@ fn test_no_imports_no_exports_wasm() {
             "NC-SOURCE-CODE",
             "NC-UPGRADE-AUTHORITY",
             "NC-SPEC-ABSENT",
+            "NC-ENVMETA-ABSENT",
         ]
     );
     assert!(!r.claimed_meta.spec_present);
@@ -1008,14 +1031,7 @@ fn test_empty_valid_wasm_module() {
         "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     );
     assert_eq!(r.ruleset_version, RULESET_VERSION);
-    assert_eq!(
-        r.not_checked,
-        [
-            scan_core::report::NOT_CHECKED,
-            &["NC-SPEC-ABSENT"][..],
-        ]
-        .concat()
-    );
+    assert_eq!(r.not_checked, expected_not_checked(true, true));
     assert_eq!(codes(&bytes), ["S-NO-SPEC"]);
     assert!(!r.claimed_meta.spec_present);
     assert_eq!(r.claimed_meta.protocol_version, None);
@@ -1176,7 +1192,7 @@ fn test_multi_memory_and_table_wasm() {
         let r = scan(&bytes, &KnownBadHashes::default()).unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(r.indicators, base.indicators, "{label}");
         assert_eq!(r.claimed_meta, base.claimed_meta, "{label}");
-        assert_eq!(r.not_checked, NOT_CHECKED.to_vec(), "{label}");
+        assert_eq!(r.not_checked, expected_not_checked(true, true), "{label}");
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             serde_json::to_string(&scan(&bytes, &KnownBadHashes::default()).unwrap()).unwrap(),
@@ -1340,7 +1356,7 @@ fn test_custom_section_size_cap() {
         r.indicators.is_empty(),
         "no S-NO-SPEC, and nothing invented"
     );
-    assert_eq!(r.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(r.not_checked, expected_not_checked(false, true));
     let parsed = parse(&bytes).unwrap();
     assert_eq!(parsed.spec_bodies, vec![Vec::<u8>::new()]);
     assert_eq!(retained(&parsed), 0);
@@ -1762,7 +1778,7 @@ fn test_creates_contracts_indicator() {
         fired[0].facts.is_empty(),
         "the code is the whole claim in this ruleset",
     );
-    assert_eq!(r.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(r.not_checked, expected_not_checked(false, true));
 
     // Negative fixtures: reading and replacing are not creating, and a
     // matching code in a foreign module or with extra digits does not match.
@@ -2080,7 +2096,10 @@ fn test_upgradeable_indicator_positive_and_negative() {
         "{:?}",
         report.not_checked
     );
-    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(
+        report.not_checked,
+        expected_not_checked(false, true)
+    );
 
     // Negative fixtures: no imports, neighbouring `ledger` codes, foreign module
     // with the same function code, and extra-digit variants must not trigger it.
@@ -2454,7 +2473,7 @@ fn test_upload_contract_wasm_import() {
         report.indicators[0].informational,
         "never raises a level alone"
     );
-    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(report.not_checked, expected_not_checked(false, true));
 
     // Combined with other contract-deployment imports, it still reports one
     // deduplicated S-CREATES-CONTRACTS capability.
@@ -2956,7 +2975,7 @@ fn test_declared_uncalled_import_behavior() {
         ["S-UPGRADEABLE"]
     );
     assert!(report.indicators[0].informational);
-    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(report.not_checked, expected_not_checked(false, true));
     assert!(report.not_checked.contains(&"NC-RUNTIME-BEHAVIOR"));
     assert!(report.not_checked.contains(&"NC-UPGRADE-AUTHORITY"));
 }
