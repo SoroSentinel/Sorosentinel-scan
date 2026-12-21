@@ -723,6 +723,35 @@ fn spec_function(name: &str) -> Vec<u8> {
     b
 }
 
+fn spec_event_v0(name: &str) -> Vec<u8> {
+    let mut b = 5u32.to_be_bytes().to_vec(); // SC_SPEC_ENTRY_EVENT_V0
+    xdr_string("", &mut b); // doc
+    xdr_string("", &mut b); // lib
+    xdr_string(name, &mut b);
+    b.extend(1u32.to_be_bytes()); // one topic
+    xdr_string("changed", &mut b);
+    b.extend(1u32.to_be_bytes()); // one parameter
+    xdr_string("", &mut b); // doc
+    xdr_string("who", &mut b);
+    b.extend(19u32.to_be_bytes()); // SC_SPEC_TYPE_ADDRESS
+    b.extend(0u32.to_be_bytes()); // SC_SPEC_EVENT_PARAM_LOCATION_EVENT
+    b.extend(0u32.to_be_bytes()); // SC_SPEC_EVENT_DATA_FORMAT_SINGLE_VALUE
+    b
+}
+
+#[test]
+fn test_spec_event_v0_entries() {
+    let spec = [spec_function("invoke"), spec_event_v0("Changed")].concat();
+    assert_eq!(
+        scan_core::spec::signatures(&[spec]),
+        Some(vec![scan_core::spec::FunctionSig {
+            name: "invoke".to_owned(),
+            inputs: Vec::new(),
+            output: None,
+        }])
+    );
+}
+
 fn blocked_terms() -> Vec<String> {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../intel-schemas/blocklist.yaml");
