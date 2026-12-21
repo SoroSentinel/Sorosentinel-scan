@@ -1502,7 +1502,11 @@ fn test_non_soroban_host_imports() {
     // the report stays silent about capabilities the module did not claim.
     let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
     assert!(r.indicators.is_empty(), "{:?}", r.indicators);
-    assert_eq!(r.not_checked.len(), 6, "not_checked is never trimmed");
+    assert_eq!(
+        r.not_checked.len(),
+        expected_not_checked(false, true).len(),
+        "not_checked is never trimmed"
+    );
 
     // Mixed imports: the Soroban call import is still detected next to a foreign one.
     assert_eq!(
