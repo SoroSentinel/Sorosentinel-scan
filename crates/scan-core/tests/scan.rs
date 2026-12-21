@@ -610,6 +610,7 @@ fn test_no_imports_no_exports_wasm() {
             "NC-SEP41-CONFORMANCE",
             "NC-SOURCE-CODE",
             "NC-UPGRADE-AUTHORITY",
+            "NC-SPEC-ABSENT",
         ]
     );
     assert!(!r.claimed_meta.spec_present);
@@ -1007,7 +1008,14 @@ fn test_empty_valid_wasm_module() {
         "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     );
     assert_eq!(r.ruleset_version, RULESET_VERSION);
-    assert_eq!(r.not_checked, scan_core::report::NOT_CHECKED);
+    assert_eq!(
+        r.not_checked,
+        [
+            scan_core::report::NOT_CHECKED,
+            &["NC-SPEC-ABSENT"][..],
+        ]
+        .concat()
+    );
     assert_eq!(codes(&bytes), ["S-NO-SPEC"]);
     assert!(!r.claimed_meta.spec_present);
     assert_eq!(r.claimed_meta.protocol_version, None);
