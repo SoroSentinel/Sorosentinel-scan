@@ -2990,3 +2990,154 @@ fn test_compact_soroban_host_import_codes() {
         );
     }
 }
+
+// ---- #169: ScanReport helper methods ----
+
+#[test]
+fn test_report_helper_methods() {
+    // A report with only an informational indicator.
+    let informational_only = scan(&module(&[], &["f"], &[]), &KnownBadHashes::default()).unwrap();
+    assert!(informational_only.has_findings());
+    assert_eq!(informational_only.indicator_count(), 1);
+    assert_eq!(informational_only.informational_count(), 1);
+    assert_eq!(informational_only.review_count(), 0);
+    assert_eq!(
+        informational_only
+            .count_by_code()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![("S-NO-SPEC", 1)]
+    );
+
+    // A report with no indicators at all.
+    let clean = scan(&module(&[], &["f"], &[SPEC]), &KnownBadHashes::default()).unwrap();
+    assert!(!clean.has_findings());
+    assert_eq!(clean.indicator_count(), 0);
+    assert_eq!(clean.informational_count(), 0);
+    assert_eq!(clean.review_count(), 0);
+    assert!(clean.count_by_code().is_empty());
+    // Absence of indicators is not reassurance: the not_checked list remains.
+    assert!(!clean.not_checked.is_empty());
+
+    // Mixed report: one informational indicator and one review indicator.
+    let bytes = module(&[], &[], &[]);
+    let sha = scan(&bytes, &KnownBadHashes::default())
+        .unwrap()
+        .wasm_sha256;
+    let known_bad = KnownBadHashes::parse(&sha).unwrap();
+    let mixed = scan(&bytes, &known_bad).unwrap();
+    assert!(mixed.has_findings());
+    assert_eq!(mixed.indicator_count(), 2);
+    assert_eq!(mixed.informational_count(), 1);
+    assert_eq!(mixed.review_count(), 1);
+    let counts = mixed.count_by_code();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts["S-KNOWN-BAD-HASH"], 1);
+    assert_eq!(counts["S-NO-SPEC"], 1);
+
+    // Helpers are methods only: JSON serialization is unchanged.
+    let json = serde_json::to_value(&mixed).unwrap();
+    let keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "claimed_meta",
+            "indicators",
+            "not_checked",
+            "ruleset_version",
+            "wasm_sha256"
+        ]
+    );
+}
+
+// ---- #171: ScanError display and distinct kinds ----
+
+fn assert_std_error<E: std::error::Error>() {}
+
+#[test]
+fn test_error_display_and_kinds() {
+    assert_std_error::<ScanError>();
+
+    let variants = [
+        ScanError::TooLarge,
+        ScanError::Invalid,
+        ScanError::NotCoreModule,
+        ScanError::LimitExceeded("custom_sections"),
+        ScanError::BadHashList,
+    ];
+    let mut codes = Vec::new();
+    for error in variants {
+        let display = error.to_string();
+        assert!(!display.is_empty(), "{error:?} has empty Display");
+        assert!(
+            !display.contains('\0'),
+            "{error:?} dumps raw bytes: {display:?}"
+        );
+        assert!(
+            display.chars().all(|c| c.is_ascii_graphic() || c == ' '),
+            "{error:?} has control or non-text bytes: {display:?}"
+        );
+        // ScanError has no source error; source() is part of the Error impl.
+        assert!(std::error::Error::source(&error).is_none());
+        let code = error.code();
+        assert!(!code.is_empty(), "{error:?} has an empty code");
+        assert!(
+            code.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{error:?} code is not a stable token: {code:?}"
+        );
+        codes.push(code);
+    }
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(
+        codes,
+        [
+            "bad_hash_list",
+            "invalid_wasm",
+            "limit_exceeded",
+            "not_core_module",
+            "too_large",
+        ]
+    );
+
+    // LimitExceeded keeps its detail in Display while its code stays stable.
+    let limit = ScanError::LimitExceeded("imports");
+    assert_eq!(limit.code(), "limit_exceeded");
+    assert_eq!(limit.to_string(), "limit_exceeded: imports");
+}
+
+// ---- #170: scan-core stays a lean library with no network dependencies ----
+
+#[test]
+fn test_scan_core_dependency_surface_is_lean() {
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        .expect("read scan-core Cargo.toml");
+    let mut in_deps = false;
+    let mut deps = Vec::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_deps = line == "[dependencies]";
+            continue;
+        }
+        if in_deps && !line.is_empty() && !line.starts_with('#') {
+            let name = line.split(['=', '.']).next().unwrap_or("").trim();
+            deps.push(name.to_owned());
+        }
+    }
+    deps.sort();
+    assert_eq!(deps, ["serde", "serde_json", "sha2", "wasmparser"]);
+    for name in &deps {
+        for forbidden in ["reqwest", "hyper", "ureq", "curl", "tokio", "async-std"] {
+            assert_ne!(
+                name, forbidden,
+                "network/async dependency {name} not allowed"
+            );
+        }
+    }
+}

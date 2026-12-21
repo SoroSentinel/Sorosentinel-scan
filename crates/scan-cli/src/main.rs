@@ -2,8 +2,9 @@
 //!
 //! Prints a ScanReport as JSON on stdout, or the same report as SARIF 2.1.0 with
 //! `--format sarif`. On failure prints {"error": "<code>"} on stderr and exits 1
-//! (Intel treats any error as unanalyzable); usage errors exit 2. No network
-//! access: Intel supplies the bytes.
+//! (Intel treats any error as unanalyzable); usage errors exit 2. `--help` prints
+//! usage and states that Scan produces static indicators, never a safety
+//! guarantee. No network access: Intel supplies the bytes.
 #![forbid(unsafe_code)]
 
 use std::fs::File;
@@ -15,6 +16,15 @@ use scan_core::{KnownBadHashes, ScanError, scan, to_sarif};
 
 const USAGE: &str =
     "usage: sorosentinel-scan <file.wasm | -> [--known-bad-hashes <file>] [--format json|sarif]";
+
+const HELP: &str = "\
+usage: sorosentinel-scan <file.wasm | -> [--known-bad-hashes <file>] [--format json|sarif]
+
+Scan produces static indicators, never a safety guarantee. It never executes the
+module and never gives a verdict. Every report includes `not_checked`, the list
+of what Scan did not examine. JSON is the default; `--format sarif` prints the
+same report as SARIF 2.1.0. On failure, stderr gets {\"error\": \"<code>\"} and
+exit code 1; usage errors exit 2.";
 
 /// JSON is the default and the complete record; SARIF is the same report
 /// rendered for code-scanning tools.
@@ -79,6 +89,10 @@ fn parse(args: &[String]) -> Result<Options, ()> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let options = match parse(&args) {
         Ok(options) => options,
         Err(()) => {

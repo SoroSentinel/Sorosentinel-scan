@@ -17,7 +17,7 @@ Scan is a Rust library and CLI that inspects deployed Soroban contract bytecode 
 - it ships no interface spec;
 - it claims an interface version older than anything currently deployed.
 
-The output is those indicators plus a list of what was not checked. It never gives a verdict.
+Scan produces static indicators, never a safety guarantee. The output is those indicators plus a list of what was not checked. It never gives a verdict.
 
 Scan runs in three places:
 - Intel runs it as a one-shot job in a locked-down container.

@@ -62,6 +62,40 @@ pub struct ScanReport {
     pub metrics: ScanMetrics,
 }
 
+impl ScanReport {
+    /// Returns `true` when the scan produced at least one indicator.
+    ///
+    /// Indicators are static observations, not a verdict. An empty list does not
+    /// mean the module is safe; read [`ScanReport::not_checked`] as well.
+    pub fn has_findings(&self) -> bool {
+        !self.indicators.is_empty()
+    }
+
+    /// Total number of indicators in the report.
+    pub fn indicator_count(&self) -> usize {
+        self.indicators.len()
+    }
+
+    /// Number of indicators marked `informational`. These never raise a level alone.
+    pub fn informational_count(&self) -> usize {
+        self.indicators.iter().filter(|i| i.informational).count()
+    }
+
+    /// Number of indicators not marked `informational`, which need review.
+    pub fn review_count(&self) -> usize {
+        self.indicators.iter().filter(|i| !i.informational).count()
+    }
+
+    /// Counts indicators by code, in sorted code order.
+    pub fn count_by_code(&self) -> BTreeMap<&'static str, usize> {
+        let mut counts = BTreeMap::new();
+        for indicator in &self.indicators {
+            *counts.entry(indicator.code).or_insert(0) += 1;
+        }
+        counts
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanError {
     TooLarge,
