@@ -2100,10 +2100,7 @@ fn test_upgradeable_indicator_positive_and_negative() {
         "{:?}",
         report.not_checked
     );
-    assert_eq!(
-        report.not_checked,
-        expected_not_checked(false, true)
-    );
+    assert_eq!(report.not_checked, expected_not_checked(false, true));
 
     // Negative fixtures: no imports, neighbouring `ledger` codes, foreign module
     // with the same function code, and extra-digit variants must not trigger it.
