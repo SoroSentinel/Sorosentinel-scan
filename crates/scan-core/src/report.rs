@@ -137,6 +137,11 @@ pub fn scan_with_limits(
     let functions = crate::spec::signatures(&module.spec_bodies);
     let token_like = functions.as_deref().is_some_and(crate::spec::is_token_like);
     let sep41 = functions.as_deref().and_then(crate::spec::sep41_claim);
+    let spec_present = module.has_custom_section(SPEC_SECTION);
+    let mut not_checked = NOT_CHECKED.to_vec();
+    if !spec_present {
+        not_checked.push("NC-SPEC-ABSENT");
+    }
     let indicators = detect(
         &module,
         known_bad.contains(&wasm_sha256),
@@ -146,13 +151,13 @@ pub fn scan_with_limits(
     );
     Ok(ScanReport {
         claimed_meta: ClaimedMeta {
-            spec_present: module.has_custom_section(SPEC_SECTION),
+            spec_present,
             protocol_version: claim.map(|c| c.protocol),
         },
         wasm_sha256,
         ruleset_version: RULESET_VERSION,
         indicators,
-        not_checked: NOT_CHECKED.to_vec(),
+        not_checked,
         metrics: ScanMetrics {
             wasm_bytes: module.wasm_bytes,
             section_count: module.section_count,

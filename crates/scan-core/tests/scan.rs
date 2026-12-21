@@ -42,15 +42,12 @@ fn minimal_contract_reports_only_what_was_not_checked() {
 }
 
 #[test]
-fn missing_spec_section() {
+fn test_missing_spec_disclosed_in_not_checked() {
     let bytes = module(&[], &["hello"], &[]);
     assert_eq!(codes(&bytes), ["S-NO-SPEC"]);
-    assert!(
-        !scan(&bytes, &KnownBadHashes::default())
-            .unwrap()
-            .claimed_meta
-            .spec_present
-    );
+    let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
+    assert!(!report.claimed_meta.spec_present);
+    assert!(report.not_checked.contains(&"NC-SPEC-ABSENT"));
 }
 
 #[test]
