@@ -243,6 +243,35 @@ fn an_unreadable_claim_is_absent_not_a_guess() {
 }
 
 #[test]
+fn test_adversarial_rssdkver_strings() {
+    for version in [
+        "21.0.0-rc.1+build.99",
+        "999999999999999",
+        "not-a-semver-version",
+    ] {
+        let metadata = [
+            contract_meta_entry("rsver", "rustc-version"),
+            contract_meta_entry("rssdkver", version),
+        ]
+        .concat();
+        let report = scan(
+            &module(
+                &[],
+                &["f"],
+                &[(scan_core::meta::CONTRACT_META_SECTION, &metadata)],
+            ),
+            &KnownBadHashes::default(),
+        )
+        .unwrap();
+        assert_eq!(report.claimed_meta.sdk_version.as_deref(), Some(version));
+        assert_eq!(
+            serde_json::to_value(report).unwrap()["claimed_meta"]["sdk_version"],
+            version
+        );
+    }
+}
+
+#[test]
 fn no_claim_omits_the_field_rather_than_emitting_null() {
     let json = serde_json::to_string(&claim_of(&[])).unwrap();
     assert!(!json.contains("protocol_version"), "{json}");
@@ -674,6 +703,13 @@ fn xdr_string(s: &str, out: &mut Vec<u8>) {
     out.extend((s.len() as u32).to_be_bytes());
     out.extend_from_slice(s.as_bytes());
     out.extend(std::iter::repeat_n(0u8, (4 - s.len() % 4) % 4));
+}
+
+fn contract_meta_entry(key: &str, value: &str) -> Vec<u8> {
+    let mut entry = 0u32.to_be_bytes().to_vec();
+    xdr_string(key, &mut entry);
+    xdr_string(value, &mut entry);
+    entry
 }
 
 /// One `SCSpecFunctionV0` entry with no inputs and no outputs.
@@ -1157,6 +1193,11 @@ fn storage(memories: &[Limits], tables: &[Limits]) -> Vec<u8> {
 fn retained(module: &Module) -> usize {
     module.spec_bodies.iter().map(Vec::len).sum::<usize>()
         + module.env_meta_bodies.iter().map(Vec::len).sum::<usize>()
+        + module
+            .contract_meta_bodies
+            .iter()
+            .map(Vec::len)
+            .sum::<usize>()
 }
 
 #[test]

@@ -33,6 +33,9 @@ pub struct Indicator {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClaimedMeta {
     pub spec_present: bool,
+    /// The raw SDK-version string claimed in `contractmetav0`, if readable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk_version: Option<String>,
     /// The protocol version the module claims to target. Omitted when the
     /// module made no readable claim, which is not the same as claiming zero.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,6 +159,7 @@ pub fn scan_with_limits(
     Ok(ScanReport {
         claimed_meta: ClaimedMeta {
             spec_present,
+            sdk_version: crate::meta::sdk_version(&module.contract_meta_bodies),
             protocol_version: claim.map(|c| c.protocol),
         },
         wasm_sha256,
