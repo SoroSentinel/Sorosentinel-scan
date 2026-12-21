@@ -3,9 +3,9 @@
 mod common;
 
 use common::{
-    Dispatch, SOROBAN_HOST_IMPORTS, SPEC_CUSTOM, env_meta_bytes, leb, module, module_dispatch,
-    module_with_customs, module_with_exports, module_with_imports, name, realistic_200kb_module,
-    section,
+    Dispatch, SOROBAN_HOST_IMPORTS, SPEC_CUSTOM, blocked_terms, contains_blocked_term,
+    contains_safe_word, env_meta_bytes, leb, module, module_dispatch, module_with_customs,
+    module_with_exports, module_with_imports, name, realistic_200kb_module, section,
 };
 use scan_core::limits::{
     MAX_CUSTOM_SECTIONS, MAX_ENV_META_BYTES, MAX_ENV_META_SECTIONS, MAX_MODULE_BYTES,
@@ -664,113 +664,6 @@ fn spec_function(name: &str) -> Vec<u8> {
     b.extend(0u32.to_be_bytes()); // no inputs
     b.extend(0u32.to_be_bytes()); // no outputs
     b
-}
-
-fn blocked_terms() -> Vec<String> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../intel-schemas/blocklist.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let mut terms = Vec::new();
-    let mut in_terms = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed == "terms:" {
-            in_terms = true;
-            continue;
-        }
-        if in_terms {
-            match trimmed.strip_prefix("- ") {
-                Some(term) => terms.push(term.trim().to_owned()),
-                None => in_terms = false,
-            }
-        }
-    }
-    assert!(!terms.is_empty(), "no terms parsed from {path:?}");
-    terms
-}
-
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// Mirrors Intel's blocklist regex: word-boundary anchored, case-insensitive,
-/// with whitespace/`-`/`_` between words, one optional extra letter and a
-/// simple suffix (`s`, `es`, `ed`, `ly`, `ing`, `er`, `ers`).
-fn contains_blocked_term(text: &str, term: &str) -> bool {
-    const SUFFIXES: [&str; 7] = ["ers", "ing", "es", "ed", "er", "ly", "s"];
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let words: Vec<&str> = term.split_whitespace().collect();
-    let after_boundary = |i: usize| i >= bytes.len() || !is_word_byte(bytes[i]);
-    for start in 0..bytes.len() {
-        if start > 0 && is_word_byte(bytes[start - 1]) {
-            continue;
-        }
-        let mut i = start;
-        let mut ok = true;
-        for (n, word) in words.iter().enumerate() {
-            if n > 0 {
-                let sep = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_whitespace() || bytes[i] == b'-' || bytes[i] == b'_')
-                {
-                    i += 1;
-                }
-                if i == sep {
-                    ok = false;
-                    break;
-                }
-            }
-            if !bytes[i..].starts_with(word.as_bytes()) {
-                ok = false;
-                break;
-            }
-            i += word.len();
-        }
-        if !ok {
-            continue;
-        }
-        let mut bases = vec![i];
-        if i < bytes.len() && bytes[i].is_ascii_lowercase() {
-            bases.push(i + 1);
-        }
-        for base in bases {
-            if after_boundary(base) {
-                return true;
-            }
-            for suffix in SUFFIXES {
-                let end = base + suffix.len();
-                if end <= bytes.len()
-                    && &bytes[base..end] == suffix.as_bytes()
-                    && after_boundary(end)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Matches `/\bsafe\b/i` as written in AGENTS.md §3.1.
-fn contains_safe_word(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut from = 0;
-    while let Some(pos) = lower[from..].find("safe") {
-        let start = from + pos;
-        let end = start + 4;
-        let before = start == 0 || !is_word_byte(bytes[start - 1]);
-        let after = end >= bytes.len() || !is_word_byte(bytes[end]);
-        if before && after {
-            return true;
-        }
-        from = start + 1;
-    }
-    false
 }
 
 #[test]
