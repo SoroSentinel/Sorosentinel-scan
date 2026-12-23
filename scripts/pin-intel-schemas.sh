@@ -10,7 +10,7 @@ set -eu
 
 REPO="SoroSentinel/Sorosentinel-intel"
 OUT="$(cd "$(dirname "$0")/.." && pwd)/intel-schemas"
-FILES="schemas/jsonschema/ScanReport.json schemas/jsonschema/common.json wording/blocklist.yaml"
+FILES="schemas/jsonschema/ScanReport.json schemas/jsonschema/common.json wording/blocklist.yaml schemas/vectors/canonical_keys.json"
 
 if [ "${1:-}" = "--check" ]; then
   cd "$OUT"

@@ -8,15 +8,17 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use common::{Dispatch, module, module_dispatch};
+use common::{
+    Dispatch, blocked_terms, contains_blocked_term, contains_safe_word, env_meta_bytes, module,
+    module_dispatch,
+};
 use scan_core::report::NOT_CHECKED;
 use scan_core::{KnownBadHashes, scan};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-
-use std::collections::BTreeSet;
 
 const SCAN_REPORT_ID: &str = "urn:sorosentinel:schema:v1:ScanReport";
 const COMMON_ID: &str = "urn:sorosentinel:schema:v1:common";
@@ -305,6 +307,241 @@ fn sample_reports() -> Vec<Value> {
     let sha = scan(&bad, &none).unwrap().wasm_sha256;
     out.push(report_json(&bad, &KnownBadHashes::parse(&sha).unwrap()));
     out
+}
+
+/// Reports that exercise every indicator, including facts-bearing ones.
+fn all_fixture_reports() -> Vec<Value> {
+    let none = KnownBadHashes::default();
+    let old_claim = env_meta_bytes(0, 20, 0);
+    let mut out = sample_reports();
+    let extras: [Vec<u8>; 4] = [
+        module(&[("l", "_")], &["f"], &[SPEC]), // S-NO-AUTH-CHECK
+        module(
+            &[],
+            &[],
+            &[SPEC, ("contractenvmetav0", old_claim.as_slice())],
+        ), // S-OLD-SDK
+        module(&[("p", "1")], &["f"], &[SPEC]), // S-USES-PRNG
+        module(
+            &[("l", "6"), ("l", "3"), ("d", "_"), ("p", "0")],
+            &["f"],
+            &[SPEC],
+        ),
+    ];
+    for bytes in &extras {
+        out.push(report_json(bytes, &none));
+    }
+    out
+}
+
+/// A report with every optional field populated: facts on indicators and a
+/// claimed protocol version in `claimed_meta`.
+fn full_report_json() -> Value {
+    let old_claim = env_meta_bytes(0, 20, 0);
+    report_json(
+        &module(
+            &[("l", "_"), ("p", "1")],
+            &["f"],
+            &[SPEC, ("contractenvmetav0", old_claim.as_slice())],
+        ),
+        &KnownBadHashes::default(),
+    )
+}
+
+fn keys(value: &Value) -> BTreeSet<String> {
+    value.as_object().unwrap().keys().cloned().collect()
+}
+
+fn key_set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn assert_no_null(value: &Value, path: &str) {
+    match value {
+        Value::Null => panic!("{path}: null value"),
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                assert_no_null(item, &format!("{path}[{i}]"));
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                assert_no_null(item, &format!("{path}.{key}"));
+                if key == "facts" {
+                    assert!(
+                        !item.as_object().unwrap().is_empty(),
+                        "{path}.facts is empty"
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn json_strings(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(items) => items.iter().for_each(|i| json_strings(i, out)),
+        Value::Object(map) => {
+            for (key, item) in map {
+                out.push(key.clone());
+                json_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_canonical_wasm_hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[test]
+fn test_scan_report_schema_version() {
+    let schemas = Schemas::pinned();
+    let schema_id = schemas.root["$id"].as_str().unwrap();
+    assert_eq!(schema_id, "urn:sorosentinel:schema:v1:ScanReport");
+    assert_eq!(schema_id, SCAN_REPORT_ID);
+    assert_eq!(schema_id.split(':').nth(3), Some("v1"));
+    // The pinned schema has no `schema_version` property and forbids extra keys.
+    assert!(schemas.root["properties"].get("schema_version").is_none());
+    for report in all_fixture_reports() {
+        assert!(
+            report.get("schema_version").is_none(),
+            "emitted schema_version is not allowed by the pinned schema"
+        );
+        let errs = schemas.check(&report);
+        assert!(errs.is_empty(), "{report}\n{errs:#?}");
+    }
+}
+
+#[test]
+fn test_scan_report_json_shape_stability() {
+    let top = [
+        "wasm_sha256",
+        "ruleset_version",
+        "indicators",
+        "not_checked",
+        "claimed_meta",
+    ];
+    let minimal = report_json(
+        &module(&[], &["hello"], &[SPEC]),
+        &KnownBadHashes::default(),
+    );
+    let full = full_report_json();
+
+    assert_eq!(keys(&minimal), key_set(&top));
+    assert_eq!(keys(&full), key_set(&top));
+    // Optional fields are omitted, never null or empty.
+    assert_eq!(keys(&minimal["claimed_meta"]), key_set(&["spec_present"]));
+    assert_eq!(
+        keys(&full["claimed_meta"]),
+        key_set(&["spec_present", "protocol_version"])
+    );
+    assert!(minimal["indicators"].as_array().unwrap().is_empty());
+    let full_indicators = full["indicators"].as_array().unwrap();
+    assert!(full_indicators.iter().any(|i| i.get("facts").is_some()));
+
+    for report in [&minimal, &full] {
+        let rendered = serde_json::to_string(report).unwrap();
+        assert!(
+            !rendered.contains("\"metrics\""),
+            "metrics leaked: {rendered}"
+        );
+        assert!(
+            !rendered.contains("\"facts\":{}"),
+            "empty facts: {rendered}"
+        );
+        assert_no_null(report, "$");
+        for indicator in report["indicators"].as_array().unwrap() {
+            let k = keys(indicator);
+            assert!(
+                k == key_set(&["code", "informational"])
+                    || k == key_set(&["code", "facts", "informational"]),
+                "unexpected indicator keys {k:?}"
+            );
+            if let Some(facts) = indicator.get("facts") {
+                assert!(!facts.as_object().unwrap().is_empty());
+            }
+        }
+    }
+    for report in all_fixture_reports() {
+        assert_eq!(keys(&report), key_set(&top));
+        assert_no_null(&report, "$");
+    }
+}
+
+#[test]
+fn test_scan_report_passes_word_blocklist() {
+    let terms = blocked_terms();
+    // Sanity-check the matcher so this test cannot pass vacuously.
+    assert!(contains_blocked_term("a malicious contract", "malicious"));
+    assert!(contains_blocked_term("scammed", "scam"));
+    assert!(contains_blocked_term("tries  to", "tries to"));
+    assert!(!contains_blocked_term("unsafe", "safe"));
+    assert!(contains_safe_word("this is SAFE"));
+    assert!(!contains_safe_word("unsafe"));
+
+    for report in all_fixture_reports() {
+        let rendered = serde_json::to_string(&report).unwrap();
+        let value: Value = serde_json::from_str(&rendered).unwrap();
+        let mut strings = Vec::new();
+        json_strings(&value, &mut strings);
+        for text in &strings {
+            for term in &terms {
+                assert!(
+                    !contains_blocked_term(text, term),
+                    "blocked term {term:?} in {text:?}"
+                );
+            }
+            assert!(!contains_safe_word(text), "word \"safe\" in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn test_wasm_hash_canonical_key_vectors() {
+    let vectors = load("canonical_keys.json");
+    let cases = vectors["cases"].as_array().unwrap();
+    let wasm_cases: Vec<&Value> = cases
+        .iter()
+        .filter(|c| c["input"]["type"] == "wasm_hash")
+        .collect();
+    assert!(!wasm_cases.is_empty(), "no wasm_hash cases in vectors");
+    let mut valid = 0;
+    let mut invalid = 0;
+    for case in wasm_cases {
+        let key = case["input"]["key"].as_str().unwrap();
+        let network = case["input"]["network"].as_str().unwrap();
+        if let Some(canonical) = case.get("canonical").and_then(Value::as_str) {
+            valid += 1;
+            let hash = canonical.rsplit('|').next().unwrap();
+            assert_eq!(canonical, format!("{network}|wasm_hash|{hash}"));
+            assert!(is_canonical_wasm_hash(hash), "{canonical}");
+            assert_eq!(
+                hash,
+                key.to_ascii_lowercase(),
+                "wasm_hash keys are lowercased"
+            );
+        } else {
+            invalid += 1;
+            assert!(
+                !is_canonical_wasm_hash(&key.to_ascii_lowercase()),
+                "accepted invalid vector {case}"
+            );
+        }
+    }
+    assert!(
+        valid > 0 && invalid > 0,
+        "expected both valid and invalid cases"
+    );
+    // Every hash Scan emits uses the same canonical form as the vectors.
+    for report in all_fixture_reports() {
+        let sha = report["wasm_sha256"].as_str().unwrap();
+        assert!(is_canonical_wasm_hash(sha), "{sha}");
+        assert_eq!(sha, sha.to_ascii_lowercase());
+    }
 }
 
 #[test]
