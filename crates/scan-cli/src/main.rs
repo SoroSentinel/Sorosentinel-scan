@@ -22,8 +22,9 @@ const USAGE: &str = "usage: sorosentinel-scan <file.wasm | -> [--known-bad-hashe
 /// Printed on stdout for `--help` or `-h` given alone. Describes flags and exit
 /// statuses only; it says nothing about any module.
 const HELP: &str = "\
-Static analysis of Soroban contract WASM bytecode without executing it.
-Produces static indicators and a not_checked list, never a verdict or a safety guarantee.
+Scan produces static indicators, never a safety guarantee. It never executes the
+module and never gives a verdict. Every report includes `not_checked`, the list
+of what Scan did not examine.
 
 Options:
   --format json|sarif        Output format (default: json)

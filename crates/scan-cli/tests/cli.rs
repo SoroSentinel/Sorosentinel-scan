@@ -258,6 +258,67 @@ fn an_oversized_module_is_an_error_never_a_truncated_scan() {
 }
 
 #[test]
+fn test_cli_help_and_readme_state_static_indicators_not_a_guarantee() {
+    let (code, stdout, stderr) = run(&["--help"], None);
+    assert_eq!(code, 0, "exit {code}: {stderr}");
+    assert!(stderr.is_empty(), "help must not write to stderr: {stderr}");
+    for phrase in [
+        "static indicators",
+        "never a safety guarantee",
+        "never gives a verdict",
+        "not_checked",
+    ] {
+        assert!(
+            stdout.contains(phrase),
+            "help text missing {phrase:?}: {stdout}"
+        );
+    }
+    let lower = stdout.to_ascii_lowercase();
+    for term in [
+        "scam",
+        "fraud",
+        "fake",
+        "stolen",
+        "theft",
+        "thief",
+        "hack",
+        "criminal",
+        "illegal",
+        "malicious",
+        "rug pull",
+        "ponzi",
+        "designed to",
+        "tries to",
+    ] {
+        assert!(!lower.contains(term), "help text has blocked term {term:?}");
+    }
+    assert!(
+        !lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word == "safe"),
+        "help text must not use the word \"safe\": {stdout}"
+    );
+
+    // README makes the same claim, so docs and CLI cannot drift apart.
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"))
+        .expect("read README.md");
+    for phrase in [
+        "static indicators, never a safety guarantee",
+        "never gives a verdict",
+        "not checked",
+    ] {
+        assert!(readme.contains(phrase), "README missing {phrase:?}");
+    }
+    assert!(
+        !readme
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word == "safe"),
+        "README must not claim a contract is \"safe\""
+    );
+}
+
+#[test]
 fn a_usage_error_exits_2_and_guesses_nothing() {
     for args in [
         vec![],
