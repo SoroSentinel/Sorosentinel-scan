@@ -75,6 +75,36 @@ Two indicators read a module's own claims instead of measuring it:
 - `S-OLD-SDK` reports the protocol version a module writes in its `contractenvmetav0` section.
 - `S-SEP41-DEVIATION` fires when a module declares three or more of the ten SEP-41 function names (enough to read as a token claim) and the signatures it declares differ from the interface.
 
+### What the SEP-41 comparison covers
+
+Scan reads a single decodable `contractspecv0` section. Three distinct,
+case-sensitive interface names trigger comparison of all ten declarations.
+Missing methods and mismatches in argument count, ordered types or return
+type count as deviations. Extra helpers such as `version` are allowed.
+For repeated names, one matching declaration suffices.
+
+| Function | Inputs in order | Return |
+| --- | --- | --- |
+| `allowance` | Address, Address | I128 |
+| `approve` | Address, Address, I128, U32 | void |
+| `balance` | Address | I128 |
+| `transfer` | Address, MuxedAddress, I128 | void |
+| `transfer_from` | Address, Address, Address, I128 | void |
+| `burn` | Address, I128 | void |
+| `burn_from` | Address, Address, I128 | void |
+| `decimals` | none | U32 |
+| `name` | none | String |
+| `symbol` | none | String |
+
+Scan never executes these methods. A matching declaration cannot establish
+balance changes, allowance enforcement, authorization or event emission.
+Reports retain `NC-SEP41-CONFORMANCE`, `NC-RUNTIME-BEHAVIOR` and
+`NC-AUTH-CHECKS` in `not_checked`. A present section without a readable
+claim adds `NC-SPEC-UNREADABLE` or `NC-ENVMETA-UNREADABLE`. Missing sections
+retain their respective `-ABSENT` codes. Import analysis continues in either case.
+
+### Related static checks
+
 `S-SPEC-EXPORT-MISMATCH` compares a fully readable spec with actual WASM
 function exports in both directions. Only the exact standard names `_`,
 `__constructor`, `__check_auth`, and `memory` are excluded. Absent, empty,

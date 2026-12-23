@@ -146,9 +146,13 @@ pub fn scan_with_limits(
     let mut not_checked = NOT_CHECKED.to_vec();
     if !spec_present {
         not_checked.push("NC-SPEC-ABSENT");
+    } else if functions.is_none() {
+        not_checked.push("NC-SPEC-UNREADABLE");
     }
     if !env_meta_present {
         not_checked.push("NC-ENVMETA-ABSENT");
+    } else if claim.is_none() {
+        not_checked.push("NC-ENVMETA-UNREADABLE");
     }
     let indicators = detect(
         &module,

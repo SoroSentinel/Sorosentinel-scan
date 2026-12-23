@@ -1090,3 +1090,22 @@ fn test_sep41_evidence_sorted() {
         "burn: expected fn(Address, I128) -> void, reads fn(Address) -> void; transfer: expected fn(Address, MuxedAddress, I128) -> void, reads fn(Address) -> void"
     );
 }
+
+#[test]
+fn test_sep41_extra_methods_allowed() {
+    let mut spec = conforming_token();
+    let mut exports: Vec<_> = scan_core::spec::SEP41.iter().map(|f| f.0).collect();
+    for helper in ["version", "metadata", "stake"] {
+        spec.extend(function(helper, &[], None));
+        exports.push(helper);
+    }
+    let bytes = module(&[("x", "1")], &exports, &[(SPEC, &spec)]);
+    let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
+    assert!(deviation(&r).is_none());
+    assert!(
+        !r.indicators
+            .iter()
+            .any(|i| i.code == "S-SPEC-EXPORT-MISMATCH")
+    );
+    assert_eq!(r.not_checked, not_checked_without_env_meta());
+}
