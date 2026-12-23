@@ -66,6 +66,17 @@ struct SarifRun {
     tool: SarifTool,
     artifacts: Vec<SarifArtifact>,
     results: Vec<SarifResult>,
+    properties: SarifRunProperties,
+}
+
+/// The SARIF `propertyBag` on the run: the report's own correlation data and
+/// its `not_checked` disclosures, so a consumer never reads 0 alerts as a clear
+/// result.
+#[derive(Serialize)]
+struct SarifRunProperties {
+    wasm_sha256: String,
+    ruleset_version: &'static str,
+    not_checked: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -125,6 +136,16 @@ pub const fn rule_metadata(code: IndicatorCode) -> SarifRuleMetadata {
         IndicatorCode::Sep41Deviation => {
             "Module's contractspecv0 token interface differs from the SEP-41 baseline."
         }
+        IndicatorCode::SpecExportMismatch => {
+            "Readable contractspecv0 function names differ from measured WASM function exports."
+        }
+        IndicatorCode::Sep41AdminExports => {
+            "Token-like module exports admin or supply-control function names."
+        }
+        IndicatorCode::Sep41NoEvents => {
+            "Token-like module does not import the contract_event host function."
+        }
+        IndicatorCode::UsesPrng => "Module imports pseudo-random number host functions.",
         IndicatorCode::KnownBadHash => {
             "Module SHA-256 matches an entry in the caller-supplied known-bad hash list."
         }
@@ -240,6 +261,11 @@ pub fn to_sarif(report: &ScanReport) -> serde_json::Value {
                 roles: [ROLE_ANALYSIS_TARGET],
             }],
             results,
+            properties: SarifRunProperties {
+                wasm_sha256: report.wasm_sha256.clone(),
+                ruleset_version: report.ruleset_version,
+                not_checked: report.not_checked.clone(),
+            },
         }],
     };
     // Infallible: every field is a string, a map of strings, or a vector of those.
