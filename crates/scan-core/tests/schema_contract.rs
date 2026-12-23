@@ -11,13 +11,24 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Dispatch, module, module_dispatch};
+use scan_core::report::NOT_CHECKED;
 use scan_core::{KnownBadHashes, scan};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use std::collections::BTreeSet;
+
 const SCAN_REPORT_ID: &str = "urn:sorosentinel:schema:v1:ScanReport";
 const COMMON_ID: &str = "urn:sorosentinel:schema:v1:common";
 const SPEC: (&str, &[u8]) = ("contractspecv0", b"");
+const ENVMETA: &str = "contractenvmetav0";
+
+fn env_meta(protocol: u32) -> Vec<u8> {
+    [0u32, protocol, 0u32]
+        .iter()
+        .flat_map(|v| v.to_be_bytes())
+        .collect()
+}
 
 fn load(file: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -575,4 +586,163 @@ fn export_findings_validate_against_the_unchanged_pinned_schema() {
     let json = serde_json::to_value(r).unwrap();
     let errors = Schemas::pinned().check(&json);
     assert!(errors.is_empty(), "{errors:?}: {json}");
+}
+
+// ---- issue #158: binary facts are separate from spec claims ----
+
+#[test]
+fn test_report_separates_binary_and_spec_claims() {
+    let schemas = Schemas::pinned();
+    let meta = &schemas.root["properties"]["claimed_meta"];
+    assert!(
+        meta["description"]
+            .as_str()
+            .unwrap()
+            .contains("Untrusted claims"),
+        "schema must tag claimed_meta as untrusted: {meta}"
+    );
+    assert_eq!(meta["additionalProperties"], false);
+
+    let none = KnownBadHashes::default();
+    let old_meta = env_meta(20);
+    let current_meta = env_meta(29);
+    let old = scan(
+        &module(
+            &[("l", "6")],
+            &["f"],
+            &[SPEC, (ENVMETA, old_meta.as_slice())],
+        ),
+        &none,
+    )
+    .unwrap();
+    let current = scan(
+        &module(
+            &[("l", "6")],
+            &["f"],
+            &[SPEC, (ENVMETA, current_meta.as_slice())],
+        ),
+        &none,
+    )
+    .unwrap();
+
+    // Same imports, exports and section sizes: binary facts match even though
+    // the self-declared metadata differs.
+    assert_eq!(old.metrics, current.metrics);
+    assert_ne!(old.wasm_sha256, current.wasm_sha256);
+    for report in [&old, &current] {
+        assert!(report.claimed_meta.spec_present);
+        assert!(
+            report
+                .indicators
+                .iter()
+                .any(|i| i.code == "S-UPGRADEABLE" && i.informational),
+            "import-derived indicator must come from the binary"
+        );
+    }
+    assert_eq!(old.claimed_meta.protocol_version, Some(20));
+    assert_eq!(current.claimed_meta.protocol_version, Some(29));
+    assert!(old.indicators.iter().any(|i| i.code == "S-OLD-SDK"));
+    assert!(!current.indicators.iter().any(|i| i.code == "S-OLD-SDK"));
+
+    // A malformed spec stays a claim: present, but no value is guessed and no
+    // claim-derived indicator is emitted.
+    let malformed = scan(
+        &module(&[], &["f"], &[("contractspecv0", &[0xff; 64])]),
+        &none,
+    )
+    .unwrap();
+    assert!(malformed.claimed_meta.spec_present);
+    assert_eq!(malformed.claimed_meta.protocol_version, None);
+    let mut expected = NOT_CHECKED.to_vec();
+    expected.push("NC-SPEC-UNREADABLE");
+    expected.push("NC-ENVMETA-ABSENT"); // this module carries no environment meta
+    assert_eq!(malformed.not_checked, expected);
+    assert!(
+        malformed
+            .indicators
+            .iter()
+            .all(|i| i.code != "S-OLD-SDK" && i.code != "S-SEP41-DEVIATION")
+    );
+
+    for (label, report) in [
+        ("old meta", &old),
+        ("current meta", &current),
+        ("malformed spec", &malformed),
+    ] {
+        let v = serde_json::to_value(report).unwrap();
+        let errs = schemas.check(&v);
+        assert!(errs.is_empty(), "{label}: {v}\n{errs:#?}");
+        let keys: BTreeSet<&str> = v["claimed_meta"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            keys.iter()
+                .all(|k| matches!(*k, "spec_present" | "protocol_version")),
+            "{label}: unexpected claimed_meta keys {keys:?}"
+        );
+        let top: BTreeSet<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(
+            top.iter()
+                .all(|k| !matches!(*k, "protocol_version" | "sdk_version")),
+            "{label}: claim leaked to the top level"
+        );
+    }
+}
+
+// ---- issue #159: every fixture archetype validates against the pinned schema ----
+
+fn fixture_archetypes() -> Vec<(&'static str, Vec<u8>)> {
+    let old_meta = env_meta(19);
+    vec![
+        ("empty module", module(&[], &[], &[])),
+        ("clean contract", module(&[], &["hello"], &[SPEC])),
+        (
+            "multi-indicator contract",
+            module(&[("l", "6"), ("l", "3"), ("d", "_")], &["a", "b"], &[]),
+        ),
+        (
+            "malformed spec",
+            module(&[], &["f"], &[("contractspecv0", &[0xff; 64])]),
+        ),
+        (
+            "old sdk claim",
+            module(&[], &["f"], &[SPEC, (ENVMETA, old_meta.as_slice())]),
+        ),
+        (
+            "table dispatch",
+            module_dispatch(&[("d", "_")], Dispatch::CallIndirect),
+        ),
+        ("no imports or exports", module(&[], &[], &[SPEC])),
+    ]
+}
+
+#[test]
+fn all_fixture_archetypes_validate_against_pinned_schema() {
+    let schemas = Schemas::pinned();
+    let none = KnownBadHashes::default();
+    let fixtures = fixture_archetypes();
+    assert!(fixtures.len() >= 6, "need at least six fixture archetypes");
+    let declared: BTreeSet<&String> = schemas.root["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    let mut digests = BTreeSet::new();
+
+    for (label, bytes) in &fixtures {
+        let report = scan(bytes, &none).unwrap_or_else(|e| panic!("{label}: {e}"));
+        digests.insert(report.wasm_sha256.clone());
+        let v = serde_json::to_value(&report).unwrap();
+        let errs = schemas.check(&v);
+        assert!(errs.is_empty(), "{label}: {v}\n{errs:#?}");
+        let actual: BTreeSet<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(
+            actual, declared,
+            "{label}: top-level keys must match the schema exactly"
+        );
+    }
+    assert_eq!(digests.len(), fixtures.len(), "fixtures must be distinct");
 }

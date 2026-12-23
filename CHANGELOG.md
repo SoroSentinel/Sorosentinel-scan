@@ -4,6 +4,8 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+- `feat(scan-cli)`: `--output <path>` writes the report atomically; a failed scan or write leaves no partial file.
+- `feat(scan-cli)`: `--version` prints the crate version and `ruleset_version`.
 - `fix(scan-core)`: the `deviating_functions` fact of `S-SEP41-DEVIATION` stays
   within the schema's 512-character limit. A declared signature with many
   inputs could push it to several thousand, which made the report invalid. A
@@ -22,11 +24,18 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 - `test(scan-core)`: add `test_multiple_conflicting_envmeta_sections` covering
   conflicting `contractenvmetav0` sections in either order and with a third
   repeated section; the claim stays deterministic and reports no protocol.
+- `fix(scan-core)`: merge multiple `contractspecv0` custom sections in module
+  order instead of cancelling on more than one, with the shared byte, section,
+  entry, and string caps still applied across the combined sections.
+  `RULESET_VERSION` is `2026.12.6`.
 - `fix(scan-core)`: parse `contractmetav0` key-value metadata with bounded section,
   byte, and entry caps, and surface a readable `rssdkver` value as
   `claimed_meta.sdk_version`. Malformed, oversized, flooded, or contradictory
   metadata is reported as no claim. `RULESET_VERSION` is `2026.12.4`.
 
+- `feat(cli)`: `--pretty` prints the JSON or SARIF output indented by two spaces
+  for reading. The default stays compact on one line, and both parse to the same
+  value (#189).
 - Code of conduct and changelog.
 - README and CONTRIBUTING: removed dead community links.
 - `feat(scan)`: composite GitHub Action in `action/`. It downloads the named
