@@ -279,6 +279,25 @@ fn help_documents_the_flags_and_exit_statuses() {
     }
 }
 
+#[test]
+fn test_cli_directory_path_error() {
+    let dir = scratch_dir();
+    let (code, stdout, stderr) = run(&[dir.to_str().expect("utf-8 path")], None);
+    assert_ne!(code, 0);
+    assert_eq!(stdout, "");
+    assert_eq!(stderr.trim(), r#"{"error":"unreadable_input"}"#);
+}
+
+#[test]
+fn test_cli_invalid_flags_stderr_only() {
+    for args in [vec!["--format", "xml"], vec!["--unknown-flag"]] {
+        let (code, stdout, stderr) = run(&args, None);
+        assert_eq!(code, 2, "{args:?}");
+        assert_eq!(stdout, "");
+        assert!(stderr.starts_with("usage:"), "{args:?} -> {stderr}");
+    }
+}
+
 /// Idempotent so a second run inside the same process does not trip over the
 /// link the first one left behind.
 fn symlink(target: &std::path::Path, link: &std::path::Path) {
