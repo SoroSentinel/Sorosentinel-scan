@@ -7,13 +7,15 @@ mod common;
 use common::module;
 use scan_core::{KnownBadHashes, ScanReport, scan};
 
+const SPEC: &str = "contractspecv0";
+
+/// Fixtures here carry only contractspecv0, so the environment meta section is
+/// absent and disclosed alongside the always-reported entries.
 fn not_checked_without_env_meta() -> Vec<&'static str> {
     let mut expected = scan_core::report::NOT_CHECKED.to_vec();
     expected.push("NC-ENVMETA-ABSENT");
     expected
 }
-
-const SPEC: &str = "contractspecv0";
 
 fn u32_bytes(n: u32, out: &mut Vec<u8>) {
     out.extend(n.to_be_bytes());
@@ -35,6 +37,13 @@ fn plain(tag: u32, out: &mut Vec<u8>) {
 fn vec_of(inner: &[u8], out: &mut Vec<u8>) {
     u32_bytes(1002, out);
     out.extend(inner);
+}
+
+/// A plain `SCSpecTypeDef` for a scalar tag.
+fn ty(tag: u32) -> Vec<u8> {
+    let mut v = Vec::new();
+    plain(tag, &mut v);
+    v
 }
 
 /// One `SCSpecFunctionV0` entry: doc, name, inputs, output if any.
@@ -1102,5 +1111,187 @@ fn test_sep41_evidence_sorted() {
     assert_eq!(
         d.facts["deviating_functions"],
         "burn: expected fn(Address, I128) -> void, reads fn(Address) -> void; transfer: expected fn(Address, MuxedAddress, I128) -> void, reads fn(Address) -> void"
+    );
+}
+
+#[test]
+fn test_sep41_burn_signatures() {
+    let address = ty(19);
+    let i128 = ty(11);
+    let u64_ = ty(6);
+    let string_ = ty(16);
+
+    // Valid signatures pass: no declared function deviates.
+    let mut valid = Vec::new();
+    valid.extend(function("burn", &[&address, &i128], None));
+    valid.extend(function("burn_from", &[&address, &address, &i128], None));
+    valid.extend(function("name", &[], Some(&string_)));
+    let r = report_of(&valid);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "0", "{:?}", d.facts);
+
+    // A wrong argument count on burn is a deviation.
+    let mut bad_arity = Vec::new();
+    bad_arity.extend(function("burn", &[&address], None));
+    bad_arity.extend(function("burn_from", &[&address, &address, &i128], None));
+    bad_arity.extend(function("name", &[], Some(&string_)));
+    let r = report_of(&bad_arity);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "burn: expected fn(Address, I128) -> void, reads fn(Address) -> void"
+    );
+
+    // A non-i128 amount on burn_from is a deviation.
+    let mut bad_amount = Vec::new();
+    bad_amount.extend(function("burn", &[&address, &i128], None));
+    bad_amount.extend(function("burn_from", &[&address, &address, &u64_], None));
+    bad_amount.extend(function("name", &[], Some(&string_)));
+    let r = report_of(&bad_amount);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "burn_from: expected fn(Address, Address, I128) -> void, reads fn(Address, Address, U64) -> void"
+    );
+}
+
+#[test]
+fn test_sep41_approve_expiration_type() {
+    let address = ty(19);
+    let i128 = ty(11);
+    let u32_ = ty(4);
+    let u64_ = ty(6);
+    let string_ = ty(16);
+
+    // A `u32` expiration_ledger passes.
+    let mut valid = Vec::new();
+    valid.extend(function(
+        "approve",
+        &[&address, &address, &i128, &u32_],
+        None,
+    ));
+    valid.extend(function("name", &[], Some(&string_)));
+    valid.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&valid);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "0", "{:?}", d.facts);
+
+    // A `u64` expiration_ledger is a deviation.
+    let mut bad_u64 = Vec::new();
+    bad_u64.extend(function(
+        "approve",
+        &[&address, &address, &i128, &u64_],
+        None,
+    ));
+    bad_u64.extend(function("name", &[], Some(&string_)));
+    bad_u64.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&bad_u64);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "approve: expected fn(Address, Address, I128, U32) -> void, reads fn(Address, Address, I128, U64) -> void"
+    );
+
+    // A missing fourth parameter is a deviation.
+    let mut missing_param = Vec::new();
+    missing_param.extend(function("approve", &[&address, &address, &i128], None));
+    missing_param.extend(function("name", &[], Some(&string_)));
+    missing_param.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&missing_param);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "approve: expected fn(Address, Address, I128, U32) -> void, reads fn(Address, Address, I128) -> void"
+    );
+}
+
+#[test]
+fn test_sep41_name_and_symbol_signatures() {
+    let address = ty(19);
+    let u32_ = ty(4);
+    let string_ = ty(16);
+    let bytes = ty(14);
+
+    // Zero-arg `String` returns pass.
+    let mut valid = Vec::new();
+    valid.extend(function("decimals", &[], Some(&u32_)));
+    valid.extend(function("name", &[], Some(&string_)));
+    valid.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&valid);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "0", "{:?}", d.facts);
+
+    // A non-zero argument count on name is a deviation.
+    let mut bad_args = Vec::new();
+    bad_args.extend(function("decimals", &[], Some(&u32_)));
+    bad_args.extend(function("name", &[&address], Some(&string_)));
+    bad_args.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&bad_args);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "name: expected fn() -> String, reads fn(Address) -> String"
+    );
+
+    // A `Bytes` return on symbol is a deviation.
+    let mut bad_return = Vec::new();
+    bad_return.extend(function("decimals", &[], Some(&u32_)));
+    bad_return.extend(function("name", &[], Some(&string_)));
+    bad_return.extend(function("symbol", &[], Some(&bytes)));
+    let r = report_of(&bad_return);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "symbol: expected fn() -> String, reads fn() -> Bytes"
+    );
+}
+
+#[test]
+fn test_sep41_allowance_signature() {
+    let address = ty(19);
+    let i128 = ty(11);
+    let u32_ = ty(4);
+    let u64_ = ty(6);
+    let string_ = ty(16);
+
+    // `(Address, Address) -> I128` passes.
+    let mut valid = Vec::new();
+    valid.extend(function("allowance", &[&address, &address], Some(&i128)));
+    valid.extend(function("name", &[], Some(&string_)));
+    valid.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&valid);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "0", "{:?}", d.facts);
+
+    // A wrong parameter type is a deviation.
+    let mut bad_param = Vec::new();
+    bad_param.extend(function("allowance", &[&address, &u32_], Some(&i128)));
+    bad_param.extend(function("name", &[], Some(&string_)));
+    bad_param.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&bad_param);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "allowance: expected fn(Address, Address) -> I128, reads fn(Address, U32) -> I128"
+    );
+
+    // A wrong return type is a deviation.
+    let mut bad_return = Vec::new();
+    bad_return.extend(function("allowance", &[&address, &address], Some(&u64_)));
+    bad_return.extend(function("name", &[], Some(&string_)));
+    bad_return.extend(function("symbol", &[], Some(&string_)));
+    let r = report_of(&bad_return);
+    let d = deviation(&r).expect("deviation reported");
+    assert_eq!(d.facts["deviating_function_count"], "1");
+    assert_eq!(
+        d.facts["deviating_functions"],
+        "allowance: expected fn(Address, Address) -> I128, reads fn(Address, Address) -> U64"
     );
 }
