@@ -627,3 +627,48 @@ fn test_cli_sarif_required_fields() {
         }
     }
 }
+
+#[test]
+fn help_states_static_indicators_and_no_safety_guarantee() {
+    const BLOCKED_TERMS: &[&str] = &[
+        "scam",
+        "scammer",
+        "fraud",
+        "fraudulent",
+        "fake",
+        "stolen",
+        "theft",
+        "thief",
+        "hack",
+        "hacker",
+        "criminal",
+        "illegal",
+        "malicious",
+        "rug pull",
+        "ponzi",
+        "designed to",
+        "tries to",
+    ];
+
+    for flag in ["--help", "-h"] {
+        let (code, stdout, stderr) = run(&[flag], None);
+        assert_eq!(code, 0, "{flag} exited {code}: {stderr}");
+        assert_eq!(stderr, "", "{flag} wrote to stderr: {stderr}");
+        assert!(stdout.starts_with("usage: sorosentinel-scan"), "{stdout}");
+        let lower = stdout.to_ascii_lowercase();
+        assert!(
+            lower.contains("static indicators"),
+            "{flag} help must state Scan produces static indicators: {stdout}"
+        );
+        assert!(
+            lower.contains("never") && lower.contains("safety guarantee"),
+            "{flag} help must state Scan never provides a safety guarantee: {stdout}"
+        );
+        for term in BLOCKED_TERMS {
+            assert!(
+                !lower.contains(term),
+                "{flag} help contains blocked term {term:?}: {stdout}"
+            );
+        }
+    }
+}
