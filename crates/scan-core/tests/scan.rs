@@ -3796,6 +3796,296 @@ fn test_multiple_contractspec_sections() {
     assert!(scan_core::spec::signatures(&parsed.spec_bodies).is_none());
 }
 
+// ---- issues #107, #113, #115, #117 ----
+
+#[test]
+fn test_constructor_export_detection() {
+    // Protocol 22+ contracts export their constructor as `__constructor`. The
+    // repository builds synthetic core modules byte by byte (no wat loader),
+    // so this is the WAT-equivalent fixture for that export.
+    let constructor = module_with_exports(&["__constructor", "transfer"]);
+    let parsed = parse(&constructor).expect("constructor fixture must parse");
+    assert!(parsed.exports("__constructor"));
+    assert_eq!(
+        parsed
+            .function_exports
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["__constructor", "transfer"]
+    );
+    assert!(
+        !scan_core::detectors::is_custom_account(&parsed),
+        "a constructor is not __check_auth"
+    );
+
+    // The older ad-hoc initializer name parses just as cleanly and is not
+    // mistaken for a constructor.
+    let initializer = module_with_exports(&["initialize", "transfer"]);
+    let init_parsed = parse(&initializer).expect("initialize fixture must parse");
+    assert!(init_parsed.exports("initialize"));
+    assert!(!init_parsed.exports("__constructor"));
+
+    // Both shapes scan cleanly and deterministically.
+    let hashes = KnownBadHashes::default();
+    let c_a = scan(&constructor, &hashes).unwrap();
+    let c_b = scan(&constructor, &hashes).unwrap();
+    let i_a = scan(&initializer, &hashes).unwrap();
+    let i_b = scan(&initializer, &hashes).unwrap();
+    assert!(c_a.indicators.is_empty(), "{:?}", c_a.indicators);
+    assert!(i_a.indicators.is_empty(), "{:?}", i_a.indicators);
+    assert_eq!(c_a.indicators, i_a.indicators);
+    assert!(c_a.claimed_meta.spec_present);
+    assert_eq!(c_a.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        serde_json::to_string(&c_a).unwrap(),
+        serde_json::to_string(&c_b).unwrap(),
+        "constructor report must be reproducible"
+    );
+    assert_eq!(
+        serde_json::to_string(&i_a).unwrap(),
+        serde_json::to_string(&i_b).unwrap(),
+        "initialize report must be reproducible"
+    );
+
+    // Exact name matching: a lookalike export is not the constructor.
+    let lookalike = module_with_exports(&["__constructor_v2", "my__constructor"]);
+    let lookalike_parsed = parse(&lookalike).unwrap();
+    assert!(!lookalike_parsed.exports("__constructor"));
+    assert!(!lookalike_parsed.exports("initialize"));
+}
+
+#[test]
+fn test_crypto_host_import_extraction() {
+    use scan_core::detectors::host_import_name;
+
+    // Codes verified against soroban-env-common/env.json at rs-soroban-env
+    // v30.0.0: the sha256/keccak256, ed25519, secp256k1, secp256r1 and
+    // bls12_381 entries of the crypto module.
+    const CRYPTO_IMPORTS: [((&str, &str), &str); 25] = [
+        (("c", "_"), "crypto.compute_hash_sha256"),
+        (("c", "0"), "crypto.verify_sig_ed25519"),
+        (("c", "1"), "crypto.compute_hash_keccak256"),
+        (("c", "2"), "crypto.recover_key_ecdsa_secp256k1"),
+        (("c", "3"), "crypto.verify_sig_ecdsa_secp256r1"),
+        (("c", "4"), "crypto.bls12_381_check_g1_is_in_subgroup"),
+        (("c", "5"), "crypto.bls12_381_g1_add"),
+        (("c", "6"), "crypto.bls12_381_g1_mul"),
+        (("c", "7"), "crypto.bls12_381_g1_msm"),
+        (("c", "8"), "crypto.bls12_381_map_fp_to_g1"),
+        (("c", "9"), "crypto.bls12_381_hash_to_g1"),
+        (("c", "a"), "crypto.bls12_381_check_g2_is_in_subgroup"),
+        (("c", "b"), "crypto.bls12_381_g2_add"),
+        (("c", "c"), "crypto.bls12_381_g2_mul"),
+        (("c", "d"), "crypto.bls12_381_g2_msm"),
+        (("c", "e"), "crypto.bls12_381_map_fp2_to_g2"),
+        (("c", "f"), "crypto.bls12_381_hash_to_g2"),
+        (("c", "g"), "crypto.bls12_381_multi_pairing_check"),
+        (("c", "h"), "crypto.bls12_381_fr_add"),
+        (("c", "i"), "crypto.bls12_381_fr_sub"),
+        (("c", "j"), "crypto.bls12_381_fr_mul"),
+        (("c", "k"), "crypto.bls12_381_fr_pow"),
+        (("c", "l"), "crypto.bls12_381_fr_inv"),
+        (("c", "x"), "crypto.bls12_381_g1_is_on_curve"),
+        (("c", "y"), "crypto.bls12_381_g2_is_on_curve"),
+    ];
+
+    let hashes = KnownBadHashes::default();
+    for &(import, canonical) in &CRYPTO_IMPORTS {
+        assert_eq!(
+            host_import_name(import.0, import.1),
+            Some(canonical),
+            "{canonical}"
+        );
+
+        let bytes = module(&[import], &["roll"], &[SPEC]);
+        let parsed = parse(&bytes).expect("crypto import fixture must parse");
+        assert!(parsed.imports(import.0, import.1), "{canonical}");
+
+        // Crypto host imports are reported as parsed imports; they do not
+        // invent indicators or trim the not_checked disclosures.
+        let r = scan(&bytes, &hashes).unwrap();
+        assert_eq!(r.metrics.import_count, 1, "{canonical}");
+        assert!(r.indicators.is_empty(), "{canonical}: {:?}", r.indicators);
+        assert_eq!(r.not_checked, expected_not_checked(false, true));
+    }
+
+    let all_imports: Vec<(&str, &str)> = CRYPTO_IMPORTS.iter().map(|(imp, _)| *imp).collect();
+    let combined = module_with_imports(&all_imports);
+    let parsed = parse(&combined).unwrap();
+    for &(import, canonical) in &CRYPTO_IMPORTS {
+        assert!(parsed.imports(import.0, import.1), "{canonical}");
+    }
+    let r_a = scan(&combined, &hashes).unwrap();
+    let r_b = scan(&combined, &hashes).unwrap();
+    assert_eq!(r_a.metrics.import_count, CRYPTO_IMPORTS.len());
+    assert!(r_a.indicators.is_empty());
+    assert_eq!(
+        serde_json::to_string(&r_a).unwrap(),
+        serde_json::to_string(&r_b).unwrap(),
+        "crypto import report must be deterministic"
+    );
+
+    // Unmapped, lookalike, swapped and empty codes resolve to None.
+    for (mod_name, field) in [
+        ("c", "z"),
+        ("c", "00"),
+        ("c", "0x"),
+        ("c", ""),
+        ("x", "0"),
+        ("C", "0"),
+        ("", "0"),
+    ] {
+        assert_eq!(
+            host_import_name(mod_name, field),
+            None,
+            "({mod_name:?}, {field:?}) must be unmapped"
+        );
+        assert!(
+            codes(&module(&[(mod_name, field)], &["roll"], &[SPEC])).is_empty(),
+            "({mod_name:?}, {field:?}) must not emit an indicator"
+        );
+    }
+}
+
+#[test]
+fn test_storage_tier_import_mapping() {
+    use scan_core::detectors::host_import_name;
+
+    // soroban-env-common/env.json has no per-tier put/del host imports. The
+    // storage tier is a `StorageType` argument of the call, so instance,
+    // persistent and temporary all map to the same two imports.
+    let tiers = ["instance", "persistent", "temporary"];
+    for tier in tiers {
+        assert_eq!(
+            host_import_name("l", "_"),
+            Some("ledger.put_contract_data"),
+            "{tier} put"
+        );
+        assert_eq!(
+            host_import_name("l", "2"),
+            Some("ledger.del_contract_data"),
+            "{tier} del"
+        );
+    }
+
+    // Put and delete both count as storage writes for S-NO-AUTH-CHECK, and the
+    // evidence names the canonical import in a fixed order.
+    for (op, import, canonical) in [
+        ("put", ("l", "_"), "ledger.put_contract_data"),
+        ("del", ("l", "2"), "ledger.del_contract_data"),
+    ] {
+        let r = scan(
+            &module(&[import], &["f"], &[SPEC]),
+            &KnownBadHashes::default(),
+        )
+        .unwrap();
+        assert_eq!(r.indicators.len(), 1, "{op}");
+        let ind = &r.indicators[0];
+        assert_eq!(ind.code, "S-NO-AUTH-CHECK", "{op}");
+        assert!(ind.informational, "{op}");
+        assert_eq!(ind.facts["storage_write_imports"], canonical, "{op}");
+        assert!(
+            r.not_checked.contains(&"NC-AUTH-CHECKS"),
+            "{op}: auth checks stay disclosed as not analyzed"
+        );
+    }
+
+    let write_fact = |imports: &[(&str, &str)]| -> String {
+        let r = scan(
+            &module(imports, &["f"], &[SPEC]),
+            &KnownBadHashes::default(),
+        )
+        .unwrap();
+        assert_eq!(r.indicators.len(), 1);
+        r.indicators[0].facts["storage_write_imports"].clone()
+    };
+    assert_eq!(
+        write_fact(&[("l", "_"), ("l", "2")]),
+        "ledger.put_contract_data,ledger.del_contract_data"
+    );
+    assert_eq!(
+        write_fact(&[("l", "2"), ("l", "_")]),
+        write_fact(&[("l", "_"), ("l", "2")]),
+        "report order follows the rule, not the import order"
+    );
+
+    // Reads are not writes, and an auth import suppresses the indicator.
+    for imports in [
+        &[("l", "0")][..],
+        &[("l", "1")][..],
+        &[("l", "_"), ("a", "0")][..],
+        &[("l", "2"), ("a", "_")][..],
+    ] {
+        assert!(
+            codes(&module(imports, &["f"], &[SPEC])).is_empty(),
+            "{imports:?}"
+        );
+    }
+
+    // No tier-specific compact codes are invented: these are unmapped and
+    // cannot act as a storage write.
+    for import in [("l", "p"), ("l", "t"), ("l", "P"), ("l", "p_")] {
+        assert_eq!(host_import_name(import.0, import.1), None, "{import:?}");
+        assert!(
+            codes(&module(&[import], &["f"], &[SPEC])).is_empty(),
+            "{import:?} must not emit an indicator"
+        );
+    }
+}
+
+#[test]
+fn test_multi_indicator_deterministic_ordering() {
+    let old_claim = env_meta(0, 20, 0);
+    let forward = module(
+        &[("l", "6"), ("l", "3"), ("d", "_")],
+        &["f"],
+        &[(ENVMETA, old_claim.as_slice())],
+    );
+    let reverse = module(
+        &[("d", "_"), ("l", "3"), ("l", "6")],
+        &["f"],
+        &[(ENVMETA, old_claim.as_slice())],
+    );
+    let none = KnownBadHashes::default();
+    let sha_forward = scan(&forward, &none).unwrap().wasm_sha256;
+    let sha_reverse = scan(&reverse, &none).unwrap().wasm_sha256;
+    let known_bad = KnownBadHashes::parse(&format!("{sha_forward}\n{sha_reverse}")).unwrap();
+
+    let a = scan(&forward, &known_bad).unwrap();
+    let b = scan(&forward, &known_bad).unwrap();
+    let c = scan(&reverse, &known_bad).unwrap();
+
+    // upgradeable + creates-contracts + cross-call + old-sdk + no-spec + known-bad.
+    assert_eq!(a.indicators.len(), 6);
+    let got: Vec<&str> = a.indicators.iter().map(|i| i.code).collect();
+    assert_eq!(
+        got,
+        [
+            "S-KNOWN-BAD-HASH",
+            "S-CREATES-CONTRACTS",
+            "S-CROSS-CALL",
+            "S-NO-SPEC",
+            "S-OLD-SDK",
+            "S-UPGRADEABLE",
+        ],
+        "ordered by severity (non-informational first), then code"
+    );
+    assert!(!a.indicators[0].informational);
+    assert!(a.indicators[1..].iter().all(|i| i.informational));
+    assert!(
+        a.indicators[1..].windows(2).all(|w| w[0].code < w[1].code),
+        "informational codes must be sorted"
+    );
+
+    // The report is byte-identical across repeated scans, and import order in
+    // the module does not change the indicator order.
+    let json_a = serde_json::to_string(&a).unwrap();
+    assert_eq!(json_a, serde_json::to_string(&b).unwrap());
+    assert_eq!(a.indicators, c.indicators);
+    assert_eq!(a.not_checked, expected_not_checked(true, false));
+}
+
 #[test]
 fn test_contractmeta_bounds_and_extraction() {
     const CONTRACT_METADATA: &str = "contractmetav0";

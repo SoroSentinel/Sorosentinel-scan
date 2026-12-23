@@ -22,6 +22,16 @@
 //!   prng.prng_bytes_new                      = ("p", "0")
 //!   prng.prng_u64_in_inclusive_range         = ("p", "1")
 //!   prng.prng_vec_shuffle                    = ("p", "2")
+//!   crypto.compute_hash_sha256               = ("c", "_")
+//!   crypto.verify_sig_ed25519                = ("c", "0")
+//!   crypto.compute_hash_keccak256            = ("c", "1")
+//!   crypto.recover_key_ecdsa_secp256k1       = ("c", "2")
+//!   crypto.verify_sig_ecdsa_secp256r1        = ("c", "3")
+//! Storage tiers (instance, persistent, temporary) do not have separate
+//! host imports: every tier calls the same `ledger.put_contract_data`
+//! (`("l", "_")`) and `ledger.del_contract_data` (`("l", "2")`), with the
+//! tier passed as the call's `StorageType` argument. Verified against
+//! soroban-env-common/env.json at rs-soroban-env v22.1.3, v29.0.1 and v30.0.0.
 //! `create_asset_contract` is the host function that deploys a Stellar Asset
 //! Contract. The name `deploy_asset_contract` does not exist in any vendored
 //! env.json (22.1.3 through 30.0.0), so nothing is detected under it.
@@ -199,6 +209,31 @@ pub const HOST_IMPORTS: &[((&str, &str), &str)] = &[
         "prng.prng_u64_in_inclusive_range",
     ),
     (PRNG_VEC_SHUFFLE, "prng.prng_vec_shuffle"),
+    (("c", "_"), "crypto.compute_hash_sha256"),
+    (("c", "0"), "crypto.verify_sig_ed25519"),
+    (("c", "1"), "crypto.compute_hash_keccak256"),
+    (("c", "2"), "crypto.recover_key_ecdsa_secp256k1"),
+    (("c", "3"), "crypto.verify_sig_ecdsa_secp256r1"),
+    (("c", "4"), "crypto.bls12_381_check_g1_is_in_subgroup"),
+    (("c", "5"), "crypto.bls12_381_g1_add"),
+    (("c", "6"), "crypto.bls12_381_g1_mul"),
+    (("c", "7"), "crypto.bls12_381_g1_msm"),
+    (("c", "8"), "crypto.bls12_381_map_fp_to_g1"),
+    (("c", "9"), "crypto.bls12_381_hash_to_g1"),
+    (("c", "a"), "crypto.bls12_381_check_g2_is_in_subgroup"),
+    (("c", "b"), "crypto.bls12_381_g2_add"),
+    (("c", "c"), "crypto.bls12_381_g2_mul"),
+    (("c", "d"), "crypto.bls12_381_g2_msm"),
+    (("c", "e"), "crypto.bls12_381_map_fp2_to_g2"),
+    (("c", "f"), "crypto.bls12_381_hash_to_g2"),
+    (("c", "g"), "crypto.bls12_381_multi_pairing_check"),
+    (("c", "h"), "crypto.bls12_381_fr_add"),
+    (("c", "i"), "crypto.bls12_381_fr_sub"),
+    (("c", "j"), "crypto.bls12_381_fr_mul"),
+    (("c", "k"), "crypto.bls12_381_fr_pow"),
+    (("c", "l"), "crypto.bls12_381_fr_inv"),
+    (("c", "x"), "crypto.bls12_381_g1_is_on_curve"),
+    (("c", "y"), "crypto.bls12_381_g2_is_on_curve"),
 ];
 
 /// Resolves a compact Soroban WASM `(module, field)` import pair to its
@@ -211,7 +246,9 @@ pub fn host_import_name(module: &str, name: &str) -> Option<&'static str> {
 }
 
 /// Host functions that write the contract's own storage, each with the name
-/// reported as evidence. A delete is a write: it changes stored state.
+/// reported as evidence. A delete is a write: it changes stored state. These
+/// two imports serve every storage tier; the tier is a `StorageType` argument
+/// of the call, not a separate import.
 const STORAGE_WRITES: [(&str, (&str, &str)); 2] = [
     ("ledger.put_contract_data", PUT_CONTRACT_DATA),
     ("ledger.del_contract_data", DEL_CONTRACT_DATA),
@@ -228,8 +265,10 @@ const PRNG_IMPORTS: [(&str, (&str, &str)); 4] = [
     ("prng.prng_vec_shuffle", PRNG_VEC_SHUFFLE),
 ];
 
-/// Runs every detector. Output is sorted by code, so it is deterministic.
-/// `claim` is what the module says about its own interface version, if anything.
+/// Runs every detector. Output is ordered by severity (non-informational
+/// findings first, informational indicators after) then by code, so it is
+/// deterministic. `claim` is what the module says about its own interface
+/// version, if anything.
 /// Import-based indicators reflect declared imports (static surface); whether
 /// an import is reachable at runtime is not analyzed and is disclosed via
 /// `NC-RUNTIME-BEHAVIOR` in `not_checked[]`.
@@ -366,7 +405,11 @@ pub fn detect(
             facts: BTreeMap::new(),
         });
     }
-    out.sort_by(|a, b| a.code.cmp(b.code));
+    out.sort_by(|a, b| {
+        a.informational
+            .cmp(&b.informational)
+            .then_with(|| a.code.cmp(b.code))
+    });
     out
 }
 

@@ -58,6 +58,7 @@ pub struct ScanMetrics {
 pub struct ScanReport {
     pub wasm_sha256: String,
     pub ruleset_version: &'static str,
+    /// Ordered by severity (non-informational findings first), then by code.
     pub indicators: Vec<Indicator>,
     pub not_checked: Vec<&'static str>,
     pub claimed_meta: ClaimedMeta,

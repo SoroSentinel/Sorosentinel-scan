@@ -76,6 +76,15 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 - `test(scan-core)`: add `test_function_code_count_mismatch`,
   `test_upgradeable_indicator_positive_and_negative`, and
   `test_upload_contract_wasm_import`.
+- `feat(scan-core)`: host-import mapping covers the `crypto` module
+  (`verify_sig_ed25519`, `recover_key_ecdsa_secp256k1`,
+  `verify_sig_ecdsa_secp256r1`, SHA-256 and Keccak-256 hashes, and the
+  `bls12_381` functions), verified against `rs-soroban-env` v30.0.0
+  `env.json`. `indicators[]` is ordered by severity (non-informational first)
+  then code. `RULESET_VERSION` is `2026.12.7`.
+- `test(scan-core)`: cover `__constructor` export detection, crypto host-import
+  extraction, storage-tier import mapping, and multi-indicator deterministic
+  ordering.
 
 ## [0.1.0] - 2026-11-01
 
