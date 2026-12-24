@@ -3985,7 +3985,10 @@ fn test_constructor_export_detection() {
     assert!(i_a.indicators.is_empty(), "{:?}", i_a.indicators);
     assert_eq!(c_a.indicators, i_a.indicators);
     assert!(c_a.claimed_meta.spec_present);
-    assert_eq!(c_a.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        c_a.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
     assert_eq!(
         serde_json::to_string(&c_a).unwrap(),
         serde_json::to_string(&c_b).unwrap(),
@@ -4056,7 +4059,10 @@ fn test_crypto_host_import_extraction() {
         let r = scan(&bytes, &hashes).unwrap();
         assert_eq!(r.metrics.import_count, 1, "{canonical}");
         assert!(r.indicators.is_empty(), "{canonical}: {:?}", r.indicators);
-        assert_eq!(r.not_checked, expected_not_checked(false, true));
+        assert_eq!(
+            r.not_checked,
+            with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+        );
     }
 
     let all_imports: Vec<(&str, &str)> = CRYPTO_IMPORTS.iter().map(|(imp, _)| *imp).collect();
@@ -4232,7 +4238,7 @@ fn test_multi_indicator_deterministic_ordering() {
     let json_a = serde_json::to_string(&a).unwrap();
     assert_eq!(json_a, serde_json::to_string(&b).unwrap());
     assert_eq!(a.indicators, c.indicators);
-    assert_eq!(a.not_checked, expected_not_checked(true, false));
+    assert_eq!(a.not_checked, with_disclosures(&["NC-SPEC-ABSENT"]));
 }
 
 #[test]

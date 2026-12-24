@@ -4,6 +4,11 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+- `fix(scan-core)`: a spec or environment-metadata section that is present but
+  gives no readable claim is now listed in `not_checked` as
+  `NC-SPEC-UNREADABLE` or `NC-ENVMETA-UNREADABLE`. Before, it was
+  indistinguishable from a section that had been read. `RULESET_VERSION` is
+  `2026.12.8`.
 - `feat(scan-cli)`: `--output <path>` writes the report atomically; a failed scan or write leaves no partial file.
 - `feat(scan-cli)`: `--version` prints the crate version and `ruleset_version`.
 - `fix(scan-core)`: the `deviating_functions` fact of `S-SEP41-DEVIATION` stays
