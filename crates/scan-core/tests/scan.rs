@@ -274,6 +274,115 @@ fn no_claim_omits_the_field_rather_than_emitting_null() {
     assert!(json.contains("\"claimed_meta\":{\"spec_present\":true}"));
 }
 
+/// One `SCSpecFunctionV0` entry with no inputs and no outputs, carrying `doc`.
+fn spec_function_with_doc(doc: &str, name: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(0u32.to_be_bytes()); // SC_SPEC_ENTRY_FUNCTION_V0
+    xdr_string(doc, &mut b);
+    xdr_string(name, &mut b);
+    b.extend(0u32.to_be_bytes()); // no inputs
+    b.extend(0u32.to_be_bytes()); // no outputs
+    b
+}
+
+/// True for the characters AGENTS.md §5 requires stripping from untrusted
+/// text: C0/C1 controls, bidi controls and invisible formatting marks.
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E007F}'
+                | '\u{E0100}'..='\u{E01EF}'
+        )
+}
+
+/// Checks the report facts before serialization (JSON escapes C0 controls, so
+/// a serialized check alone cannot see them), then checks JSON and SARIF.
+fn assert_report_sanitized(report: &scan_core::ScanReport) {
+    for indicator in &report.indicators {
+        for (key, value) in &indicator.facts {
+            assert!(!key.chars().any(is_unsafe_char), "fact key: {key:?}");
+            assert!(
+                !value.chars().any(is_unsafe_char),
+                "fact {key:?} carries an unsafe character: {value:?}"
+            );
+        }
+    }
+    let json = serde_json::to_string(report).unwrap();
+    assert!(
+        !json.chars().any(is_unsafe_char),
+        "report carries control or bidi text: {json:?}"
+    );
+    let sarif = serde_json::to_string(&scan_core::sarif::to_sarif(report)).unwrap();
+    assert!(
+        !sarif.chars().any(is_unsafe_char),
+        "SARIF carries control or bidi text: {sarif:?}"
+    );
+}
+
+#[test]
+fn test_spec_strings_sanitized() {
+    // The sanitizer strips terminal controls, NUL, CR and bidi/invisible
+    // characters while keeping ordinary text.
+    let hostile =
+        "\x1b[31mred\r\x00\u{202e}txt\u{2066}\u{200b}\u{00ad}\u{206a}\u{034f}\u{fe0f}\u{e0001}";
+    assert_eq!(scan_core::spec::sanitize(hostile), "[31mredtxt");
+
+    // A token-like claim whose doc strings carry hostile characters still
+    // reports a deviation, and no output field carries an unsafe character.
+    let doc = "\x1b[31mtransfer\r\x00\u{202e}";
+    let spec: Vec<u8> = ["allowance", "approve", "balance"]
+        .iter()
+        .flat_map(|name| spec_function_with_doc(doc, name))
+        .collect();
+    let bytes = module(&[], &[], &[("contractspecv0", spec.as_slice())]);
+    let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
+    assert!(report.claimed_meta.spec_present);
+    assert!(
+        report
+            .indicators
+            .iter()
+            .any(|i| i.code == "S-SEP41-DEVIATION"),
+        "hostile docs must not stop the claim being compared"
+    );
+    assert_report_sanitized(&report);
+
+    // A symbol name with a control or bidi character cannot be sanitized into
+    // a valid identifier; the whole claim is dropped rather than escaped into
+    // a fact.
+    let mut hostile_name = Vec::new();
+    hostile_name.extend(spec_function_with_doc(doc, "allowance"));
+    hostile_name.extend(spec_function_with_doc(doc, "approve"));
+    hostile_name.extend(spec_function_with_doc(doc, "bal\u{202e}ance"));
+    let report = scan(
+        &module(&[], &[], &[("contractspecv0", hostile_name.as_slice())]),
+        &KnownBadHashes::default(),
+    )
+    .unwrap();
+    assert!(
+        !report
+            .indicators
+            .iter()
+            .any(|i| i.code == "S-SEP41-DEVIATION"),
+        "a hostile symbol name must cancel the claim"
+    );
+    assert_report_sanitized(&report);
+}
+
 #[test]
 fn deterministic_json() {
     let bytes = module(&[("l", "6"), ("d", "0")], &["a", "b"], &[]);
