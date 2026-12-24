@@ -26,14 +26,9 @@ fn codes(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
-fn expected_not_checked(spec_absent: bool, env_meta_absent: bool) -> Vec<&'static str> {
+fn with_disclosures(extra: &[&'static str]) -> Vec<&'static str> {
     let mut expected = NOT_CHECKED.to_vec();
-    if spec_absent {
-        expected.push("NC-SPEC-ABSENT");
-    }
-    if env_meta_absent {
-        expected.push("NC-ENVMETA-ABSENT");
-    }
+    expected.extend_from_slice(extra);
     expected
 }
 
@@ -804,17 +799,17 @@ fn test_not_checked_always_non_empty() {
             "{label}: missing source-code disclosure: {:?}",
             report.not_checked
         );
-        let parsed_customs = match parse(&bytes) {
-            Ok(parsed) => parsed.custom_sections,
-            Err(_) => Vec::new(),
-        };
-        let spec_present = parsed_customs.iter().any(|s| s == "contractspecv0");
-        let envmeta_present = parsed_customs.iter().any(|s| s == "contractenvmetav0");
-        assert_eq!(
-            report.not_checked,
-            expected_not_checked(!spec_present, !envmeta_present),
-            "{label}"
-        );
+        let parsed = parse(&bytes).unwrap();
+        let mut expected = NOT_CHECKED.to_vec();
+        if !parsed.has_custom_section("contractspecv0") {
+            expected.push("NC-SPEC-ABSENT");
+        } else if scan_core::spec::signatures(&parsed.spec_bodies).is_none() {
+            expected.push("NC-SPEC-UNREADABLE");
+        }
+        if !parsed.has_custom_section(ENVMETA) {
+            expected.push("NC-ENVMETA-ABSENT");
+        }
+        assert_eq!(report.not_checked, expected, "{label}");
 
         let json = serde_json::to_value(&report).unwrap();
         let disclosed = json["not_checked"]
@@ -1206,7 +1201,10 @@ fn test_empty_valid_wasm_module() {
         "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
     );
     assert_eq!(r.ruleset_version, RULESET_VERSION);
-    assert_eq!(r.not_checked, expected_not_checked(true, true));
+    assert_eq!(
+        r.not_checked,
+        with_disclosures(&["NC-SPEC-ABSENT", "NC-ENVMETA-ABSENT"])
+    );
     assert_eq!(codes(&bytes), ["S-NO-SPEC"]);
     assert!(!r.claimed_meta.spec_present);
     assert_eq!(r.claimed_meta.protocol_version, None);
@@ -1372,7 +1370,11 @@ fn test_multi_memory_and_table_wasm() {
         let r = scan(&bytes, &KnownBadHashes::default()).unwrap_or_else(|e| panic!("{label}: {e}"));
         assert_eq!(r.indicators, base.indicators, "{label}");
         assert_eq!(r.claimed_meta, base.claimed_meta, "{label}");
-        assert_eq!(r.not_checked, expected_not_checked(true, true), "{label}");
+        assert_eq!(
+            r.not_checked,
+            with_disclosures(&["NC-SPEC-ABSENT", "NC-ENVMETA-ABSENT"]),
+            "{label}"
+        );
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             serde_json::to_string(&scan(&bytes, &KnownBadHashes::default()).unwrap()).unwrap(),
@@ -1536,7 +1538,10 @@ fn test_custom_section_size_cap() {
         r.indicators.is_empty(),
         "no S-NO-SPEC, and nothing invented"
     );
-    assert_eq!(r.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        r.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
     let parsed = parse(&bytes).unwrap();
     assert_eq!(parsed.spec_bodies, vec![Vec::<u8>::new()]);
     assert_eq!(retained(&parsed), 0);
@@ -1684,7 +1689,7 @@ fn test_non_soroban_host_imports() {
     assert!(r.indicators.is_empty(), "{:?}", r.indicators);
     assert_eq!(
         r.not_checked.len(),
-        expected_not_checked(false, true).len(),
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"]).len(),
         "not_checked is never trimmed"
     );
 
@@ -1870,7 +1875,10 @@ fn test_empty_custom_sections() {
         "no bytes, so no claim",
     );
     assert!(r.indicators.is_empty(), "{:?}", r.indicators);
-    assert_eq!(r.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(
+        r.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-UNREADABLE"])
+    );
     let parsed = parse(&bytes).unwrap();
     assert_eq!(
         parsed.custom_sections,
@@ -1966,7 +1974,10 @@ fn test_creates_contracts_indicator() {
         fired[0].facts.is_empty(),
         "the code is the whole claim in this ruleset",
     );
-    assert_eq!(r.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        r.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
 
     // Negative fixtures: reading and replacing are not creating, and a
     // matching code in a foreign module or with extra digits does not match.
@@ -2284,7 +2295,10 @@ fn test_upgradeable_indicator_positive_and_negative() {
         "{:?}",
         report.not_checked
     );
-    assert_eq!(report.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
 
     // Negative fixtures: no imports, neighbouring `ledger` codes, foreign module
     // with the same function code, and extra-digit variants must not trigger it.
@@ -2663,7 +2677,10 @@ fn test_upload_contract_wasm_import() {
         report.indicators[0].informational,
         "never raises a level alone"
     );
-    assert_eq!(report.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
 
     // Combined with other contract-deployment imports, it still reports one
     // deduplicated S-CREATES-CONTRACTS capability.
@@ -2806,7 +2823,10 @@ fn test_realistic_200kb_wasm_scan() {
         report.indicators.iter().map(|i| i.code).collect::<Vec<_>>(),
         ["S-CROSS-CALL"]
     );
-    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE"])
+    );
     assert_eq!(report, scan(&wasm, &hashes).unwrap());
 
     // Measure scan latency over 5 runs after warmup; target is <100ms in release.
@@ -3165,7 +3185,10 @@ fn test_declared_uncalled_import_behavior() {
         ["S-UPGRADEABLE"]
     );
     assert!(report.indicators[0].informational);
-    assert_eq!(report.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
     assert!(report.not_checked.contains(&"NC-RUNTIME-BEHAVIOR"));
     assert!(report.not_checked.contains(&"NC-UPGRADE-AUTHORITY"));
 }
@@ -3293,7 +3316,7 @@ fn test_mixed_spec_udt_and_functions() {
     assert_eq!(signatures(&parsed.spec_bodies), Some(expected));
     assert_eq!(
         scan(&wasm, &KnownBadHashes::default()).unwrap().not_checked,
-        expected_not_checked(false, true)
+        with_disclosures(&["NC-ENVMETA-ABSENT"])
     );
 
     // UDTs count toward the total entry cap even though signatures() returns
@@ -3337,7 +3360,10 @@ fn test_envmeta_protocol_versions() {
             );
             let report = scan(&wasm, &KnownBadHashes::default()).unwrap();
             assert_eq!(report.claimed_meta.protocol_version, Some(protocol));
-            assert_eq!(report.not_checked, NOT_CHECKED);
+            assert_eq!(
+                report.not_checked,
+                with_disclosures(&["NC-SPEC-UNREADABLE"])
+            );
             let old = report.indicators.iter().find(|i| i.code == "S-OLD-SDK");
             if protocol < scan_core::detectors::OLD_PROTOCOL_FLOOR {
                 let old = old.expect("old protocol indicator");
@@ -3431,7 +3457,12 @@ fn test_deeply_nested_spec_typedef() {
             }
             let report = scan(&wasm, &KnownBadHashes::default()).unwrap();
             assert!(report.claimed_meta.spec_present);
-            assert_eq!(report.not_checked, expected_not_checked(false, true));
+            let expected = if wrappers < MAX_SPEC_DEPTH {
+                with_disclosures(&["NC-ENVMETA-ABSENT"])
+            } else {
+                with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+            };
+            assert_eq!(report.not_checked, expected);
             assert_eq!(
                 serde_json::to_vec(&report).unwrap(),
                 serde_json::to_vec(&scan(&wasm, &KnownBadHashes::default()).unwrap()).unwrap()
@@ -3492,7 +3523,7 @@ fn test_duplicate_spec_function_names() {
             canonical_claim = Some(claim);
         }
         let report = scan(&wasm, &KnownBadHashes::default()).unwrap();
-        assert_eq!(report.not_checked, expected_not_checked(false, true));
+        assert_eq!(report.not_checked, with_disclosures(&["NC-ENVMETA-ABSENT"]));
         // Reordering changes the module hash, but not the indicator facts.
         if let Some(expected) = &canonical_indicators {
             assert_eq!(&report.indicators, expected);
@@ -3537,7 +3568,7 @@ fn test_hidden_wasm_exports_absent_from_spec() {
     assert_eq!(i.facts["wasm_only_names_hex"], "5f70726976617465,6d696e74");
     assert_eq!(i.facts["spec_only_function_count"], "0");
     assert_eq!(scan(&bytes, &known).unwrap(), r);
-    assert_eq!(r.not_checked, expected_not_checked(false, true));
+    assert_eq!(r.not_checked, with_disclosures(&["NC-ENVMETA-ABSENT"]));
     for customs in [
         vec![],
         vec![("contractspecv0", &b""[..])],
@@ -3620,7 +3651,10 @@ fn test_multiple_conflicting_envmeta_sections() {
             "conflict must not trust either version: {:?}",
             report.indicators
         );
-        assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+        assert_eq!(
+            report.not_checked,
+            with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-UNREADABLE"])
+        );
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("protocol_version"), "{json}");
         claimed.push(report.claimed_meta);
@@ -3656,7 +3690,10 @@ fn test_multiple_conflicting_envmeta_sections() {
     let report = scan(&bytes, &KnownBadHashes::default()).unwrap();
     assert_eq!(report.claimed_meta.protocol_version, None);
     assert!(report.indicators.is_empty());
-    assert_eq!(report.not_checked, NOT_CHECKED.to_vec());
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-UNREADABLE"])
+    );
 }
 
 #[test]
@@ -3715,7 +3752,7 @@ fn test_multiple_contractspec_sections() {
     assert_eq!(deviation.facts["declared_interface_functions"], "3");
     assert!(deviation.facts["deviating_functions"].contains("transfer:"));
     assert!(report.not_checked.contains(&"NC-SEP41-CONFORMANCE"));
-    assert_eq!(report.not_checked, expected_not_checked(false, true));
+    assert_eq!(report.not_checked, with_disclosures(&["NC-ENVMETA-ABSENT"]));
     assert_eq!(report, scan(&bytes, &KnownBadHashes::default()).unwrap());
 
     // More than two valid sections also merge in order.
@@ -3784,7 +3821,10 @@ fn test_multiple_contractspec_sections() {
             .iter()
             .all(|i| i.code != "S-SEP41-DEVIATION")
     );
-    assert_eq!(report.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        report.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
 
     // A section past the section cap cancels the whole claim.
     let one = spec_fn("f", &[], None);
@@ -4114,7 +4154,10 @@ fn test_contractmeta_bounds_and_extraction() {
     let r = run(&[(CONTRACT_METADATA, valid.as_slice())]);
     assert_eq!(r.claimed_meta.sdk_version.as_deref(), Some("22.0.4"));
     assert!(r.indicators.is_empty());
-    assert_eq!(r.not_checked, expected_not_checked(false, true));
+    assert_eq!(
+        r.not_checked,
+        with_disclosures(&["NC-SPEC-UNREADABLE", "NC-ENVMETA-ABSENT"])
+    );
     assert_eq!(
         scan_core::meta::parse_contract_meta(&valid)
             .unwrap()
@@ -4224,6 +4267,47 @@ fn test_contractmeta_bounds_and_extraction() {
             .sdk_version,
         None
     );
+}
+
+#[test]
+fn test_corrupted_contractspec_section() {
+    let mut spec = spec_function("transfer");
+    spec.pop();
+    let env = env_meta(0, 23, 0);
+    for body in [spec.as_slice(), &[0xff; 4]] {
+        let bytes = module(
+            &[("l", "6")],
+            &[],
+            &[("contractspecv0", body), (ENVMETA, &env)],
+        );
+        let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
+        assert!(r.claimed_meta.spec_present);
+        assert_eq!(r.claimed_meta.protocol_version, Some(23));
+        assert!(r.indicators.iter().any(|i| i.code == "S-UPGRADEABLE"));
+        let mut expected = NOT_CHECKED.to_vec();
+        expected.push("NC-SPEC-UNREADABLE");
+        assert_eq!(r.not_checked, expected);
+    }
+}
+
+#[test]
+fn test_corrupted_envmeta_section() {
+    let env = env_meta(0, 20, 0);
+    let spec = spec_function("version");
+    for body in [&env[..11], &env_meta(1, 20, 0)[..]] {
+        let bytes = module(
+            &[("l", "6")],
+            &["version"],
+            &[("contractspecv0", &spec), (ENVMETA, body)],
+        );
+        let r = scan(&bytes, &KnownBadHashes::default()).unwrap();
+        assert_eq!(r.claimed_meta.protocol_version, None);
+        assert!(r.indicators.iter().any(|i| i.code == "S-UPGRADEABLE"));
+        assert!(!r.indicators.iter().any(|i| i.code == "S-OLD-SDK"));
+        let mut expected = NOT_CHECKED.to_vec();
+        expected.push("NC-ENVMETA-UNREADABLE");
+        assert_eq!(r.not_checked, expected);
+    }
 }
 
 // ---- issue #157: non-Soroban compiler custom sections ----
