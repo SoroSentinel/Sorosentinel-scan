@@ -891,6 +891,7 @@ fn test_report_separates_binary_and_spec_claims() {
     assert!(malformed.claimed_meta.spec_present);
     assert_eq!(malformed.claimed_meta.protocol_version, None);
     let mut expected = NOT_CHECKED.to_vec();
+    expected.push("NC-SPEC-UNREADABLE");
     expected.push("NC-ENVMETA-ABSENT"); // this module carries no environment meta
     assert_eq!(malformed.not_checked, expected);
     assert!(
