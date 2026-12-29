@@ -4,6 +4,12 @@
 # checkout action ci.yml already pins, rustup (which reads rust-toolchain.toml),
 # the gh CLI on the runner, and actions/attest-build-provenance (approved
 # 2026-11-02) to sign a SLSA build provenance attestation over every archive.
+#
+# Two jobs, because a build runs the build scripts of every dependency: `build`
+# can only read, and `publish`, which can write and sign, runs none of them. What
+# it signs comes from the build jobs of the same run, never from the release:
+# anyone who can edit a release can attach an archive to it.
+#
 # Verify a download with:
 #   gh attestation verify <archive> --repo SoroSentinel/Sorosentinel-scan
 # The sandbox image push is not here yet: it needs a registry decision.
@@ -32,11 +38,10 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write # upload release assets
+      contents: read
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       TARGET: ${{ matrix.target }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,40 +78,52 @@ jobs:
           mkdir -p "dist/$dir"
           cp "target/$TARGET/release/sorosentinel-scan" LICENSE README.md "dist/$dir/"
           tar -C dist -czf "dist/$dir.tar.gz" "$dir"
-      - name: Upload to the release
-        shell: bash
-        run: gh release upload "$TAG" dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sorosentinel-scan_${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
-  checksums:
+  publish:
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write # upload release assets
       id-token: write # sign the provenance attestation (Sigstore)
       attestations: write # store the attestation on GitHub
+      actions: read # download the archives the build jobs uploaded
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Write SHA256SUMS over every attached binary archive
+      - name: Write SHA256SUMS over exactly the archives this run built
         run: |
           set -eu
-          mkdir dist && cd dist
-          gh release download "$TAG" --pattern 'sorosentinel-scan_*.tar.gz' --repo "$GITHUB_REPOSITORY"
-          sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS
+          mkdir dist
+          archives=()
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+            gh run download "$GITHUB_RUN_ID" --name "sorosentinel-scan_$target" --dir dist --repo "$GITHUB_REPOSITORY"
+            archives+=("sorosentinel-scan_${TAG}_$target.tar.gz")
+          done
+          cd dist
+          found=$(printf '%s\n' *)
+          if [ "$found" != "$(printf '%s\n' "${archives[@]}")" ]; then
+            printf 'Error: expected one archive per target, the build jobs uploaded:\n%s\n' "$found" >&2
+            exit 1
+          fi
+          sha256sum "${archives[@]}" > SHA256SUMS
           cat SHA256SUMS
-      # The attestation is built on GitHub's runner from the archives the build
-      # jobs uploaded; their digests come from SHA256SUMS above.
       - name: Attest build provenance
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
-      - name: Upload checksums and the attestation bundle
+      - name: Upload the archives, checksums and attestation bundle
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -eu
           cp "$BUNDLE" "dist/sorosentinel-scan_${TAG}.sigstore.json"
-          gh release upload "$TAG" dist/SHA256SUMS "dist/sorosentinel-scan_${TAG}.sigstore.json" \
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS "dist/sorosentinel-scan_${TAG}.sigstore.json" \
             --clobber --repo "$GITHUB_REPOSITORY"
