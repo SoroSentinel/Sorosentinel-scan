@@ -4,6 +4,10 @@ All notable changes to this repository. Versions follow [Semantic Versioning](ht
 
 ## [Unreleased]
 
+- `ci(release)`: the provenance attestation and `SHA256SUMS` cover exactly the
+  archives the same run built, one per target. Before, they covered whatever
+  archives were attached to the release. The build jobs, which run dependency
+  build scripts, no longer hold a token that can write to the repository.
 - `fix(scan-core)`: a spec or environment-metadata section that is present but
   gives no readable claim is now listed in `not_checked` as
   `NC-SPEC-UNREADABLE` or `NC-ENVMETA-UNREADABLE`. Before, it was
