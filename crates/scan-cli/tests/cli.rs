@@ -160,6 +160,29 @@ fn stdin_and_a_file_give_the_identical_log() {
     assert_eq!(from_stdin, from_file);
 }
 
+#[test]
+fn test_cli_json_independent_of_filepath() {
+    let root = scratch_dir();
+    let first_dir = root.join("a");
+    let second_dir = root.join("b");
+    std::fs::create_dir_all(&first_dir).expect("first directory");
+    std::fs::create_dir_all(&second_dir).expect("second directory");
+    let first = first_dir.join("foo.wasm");
+    let second = second_dir.join("bar.wasm");
+    std::fs::write(&first, EMPTY_MODULE).expect("first fixture");
+    std::fs::write(&second, EMPTY_MODULE).expect("second fixture");
+
+    let first_report = stdout_json(&[first.to_str().expect("first path")]);
+    let second_report = stdout_json(&[second.to_str().expect("second path")]);
+
+    assert_eq!(first_report, second_report);
+    let serialized = first_report.to_string();
+    let root_in_json = root.to_string_lossy().replace('\\', "\\\\");
+    assert!(!serialized.contains(&root_in_json));
+    assert!(!serialized.contains("foo.wasm"));
+    assert!(!serialized.contains("bar.wasm"));
+}
+
 /// JSON text with the whitespace between tokens removed; whitespace inside
 /// strings is kept.
 fn without_layout(json: &str) -> String {
